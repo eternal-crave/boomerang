@@ -1,0 +1,18 @@
+# Troubleshooting
+
+| Message or symptom | Cause | Fix |
+|---|---|---|
+| `the canvas runtime is not installed` | `<tool>/runtime/` is empty | Read `artifact-type/dc-runtime.js` from the canvas, then `boomerang runtime <file>` |
+| `playwright-core not found` | `npm install` not run in `<tool>` | Run `npm install` there (or set `BOOMERANG_PLAYWRIGHT` to an existing copy) |
+| Chrome fails to launch | Google Chrome is not installed | Install Chrome; the renderer uses the `chrome` channel |
+| `STALE: this Figma frame was built from an export … that is no longer kept` | More than 10 exports since that frame was imported, or the data folder was cleared | Export again, import again in Figma, redo the edits there (or copy them across in Figma) |
+| `the source and the render disagree on N element(s)` | The board source changed under the export, and no `--live` was given | Re-run `apply` with `--live <fresh copy>`; if it persists, export again |
+| `nothing came back from Figma for <id> yet` | The designer has not pressed **Send back**, or sent a different frame | Run `status` to see which ids have inbox stamps; ask the user which frame |
+| `no export snapshot for <id>: use --mode replace` | The frame was not imported through Boomerang (no outbox entry) | Use replace mode only if it is a new board; otherwise export and import first |
+| Plugin: "pairing key needed" | First use, or the key file changed | Paste the key from `serve`'s output (or `~/.boomerang/key`) into the plugin |
+| Plugin: "too many wrong pairing keys" | Ten wrong keys in a minute | Wait a minute, then paste the right key |
+| Plugin can't reach the server | `serve` is not running, or another process holds port 7621 | Start `serve`; free the port |
+| Images missing in Figma | An upload was not mirrored into `blobs/` | Mirror every `/_blob/<id>` the board uses, then export again |
+| `fill` prints `stillMissing: true` | A `blobs.json` key doesn't match the upload's file stem, or a value is not `/_blob/<id>` | Key by the file stem (`fb-<hash>`) and use the upload's own link |
+| Publish refused (conflict) | The canvas changed after your read | Re-read, re-run `apply --live`, publish the new result |
+| Plugin: "kept absolute because Figma laid them out differently" | An auto layout frame did not match the canvas within 1px in Figma | Nothing to fix: those frames are built absolute. Mention it if the user wanted them to reflow |

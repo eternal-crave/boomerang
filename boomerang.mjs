@@ -186,7 +186,7 @@ async function cmdFill({ pos }) {
   for (const f of manifest.files) {
     const p = path.join(dir, f);
     let t = fs.readFileSync(p, 'utf8');
-    t = t.replace(/__FB_UPLOAD_([0-9a-f]+)__/g, (m, h) => { const u = blobs[h] || blobs[`fb-${h.slice(0, 12)}`]; if (u) { n++; return u; } return m; });
+    t = t.replace(/__FB_UPLOAD_([A-Za-z0-9]+)__/g, (m, h) => { const u = blobs[h] || blobs[`fb-${h.slice(0, 12)}`]; if (u && /^\/_blob\/[A-Za-z0-9_-]+$/.test(u)) { n++; return u; } return m; }); // only canvas upload urls
     fs.writeFileSync(p, t);
   }
   const left = manifest.files.some((f) => /__FB_UPLOAD_/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
