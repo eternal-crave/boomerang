@@ -2,7 +2,7 @@
 // Boomerang: Claude Design canvas artboards go to Figma as native layers (through the local "Boomerang" Figma plugin),
 // and edited frames come back as minimal patches of the artboard source.
 //
-//   boomerang export <canvasDir> <Board.dc.html> [--canvas-url U] [--canvas-title T] [--version V] [--layout auto|absolute]
+//   boomerang export <canvasDir> <Board.dc.html> [--canvas-url U] [--canvas-title T] [--version V] [--layout absolute|auto]
 //        render the artboard and put it in the outbox for the plugin's Import button
 //   boomerang serve                      the local server the plugin talks to (port 7621)
 //   boomerang status                     what is waiting in the outbox and inbox, and the installed canvas runtime
@@ -73,7 +73,7 @@ async function cmdExport({ pos, opt }) {
   const out = path.join(data, 'outbox', id);
   archiveExport(data, id); // a frame built from the previous export can still come back
   fs.rmSync(out, { recursive: true, force: true });
-  const b = await exportBoard({ root: path.resolve(canvasDir), file: board, outDir: out, layout: opt.layout || 'auto',
+  const b = await exportBoard({ root: path.resolve(canvasDir), file: board, outDir: out, layout: opt.layout || 'absolute', // auto layout stays opt-in until it has been measured in Figma itself (TODO.md, test B)
     canvas: { url: opt['canvas-url'] || null, title: opt['canvas-title'] || null, version: opt.version || null, dir: path.resolve(canvasDir) } });
   const count = (n) => 1 + (n.kids || []).reduce((s, k) => s + count(k), 0);
   console.log(JSON.stringify({ id, out, layers: count(b.root) - 1, size: `${b.w}x${b.h}`, images: Object.keys(b.images).length, fonts: b.fonts.map((f) => `${f.fam} ${f.wt}`),

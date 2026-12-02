@@ -128,6 +128,17 @@ function place(node, n, origin) {
   if (n.op != null && n.op < 1) node.opacity = n.op;
   if (n.blend) { try { node.blendMode = n.blend; } catch (e) { /* unknown blend */ } }
 }
+// a text box 1px wider than the browser's (shifted for centred/right text), so Figma wraps the same lines
+function placeText(node, n, origin) {
+  var slack = 1, x0 = n.x;
+  if (n.auto === 'WIDTH_AND_HEIGHT') node.textAutoResize = 'WIDTH_AND_HEIGHT';
+  else {
+    node.resize(Math.max(1, n.w + slack), Math.max(1, n.h));
+    node.textAutoResize = n.auto === 'NONE' ? 'NONE' : 'HEIGHT';
+    if (n.align === 'CENTER') x0 -= slack / 2; else if (n.align === 'RIGHT') x0 -= slack;
+  }
+  place(node, Object.assign({}, n, { x: x0 }), origin);
+}
 function tag(node, n) {
   if (n.tpl != null) node.setPluginData('tpl', String(n.tpl));
   if (n.role) node.setPluginData('role', n.role);
@@ -174,15 +185,8 @@ async function buildNode(n, parent, origin, ctx) {
       if (r.tcase && r.tcase !== 'ORIGINAL') node.setRangeTextCase(r.s, r.e, r.tcase);
     }
     node.textAlignHorizontal = n.align || 'LEFT';
-    var slack = 1, x0 = n.x;
-    if (n.auto === 'WIDTH_AND_HEIGHT') node.textAutoResize = 'WIDTH_AND_HEIGHT';
-    else {
-      node.resize(Math.max(1, n.w + slack), Math.max(1, n.h));
-      node.textAutoResize = n.auto === 'NONE' ? 'NONE' : 'HEIGHT';
-      if (n.align === 'CENTER') x0 -= slack / 2; else if (n.align === 'RIGHT') x0 -= slack;
-    }
     if (n.trunc) { try { node.textTruncation = 'ENDING'; } catch (e) {} }
-    place(node, Object.assign({}, n, { x: x0 }), origin);
+    placeText(node, n, origin);
   } else if (n.t === 'S') {
     try { node = figma.createNodeFromSvg(n.svg); }
     catch (e) { node = figma.createFrame(); node.fills = []; ctx.warnings.push('Icon "' + n.name + '" could not be read as SVG: ' + e.message); }
@@ -216,6 +220,7 @@ async function buildNode(n, parent, origin, ctx) {
     applyBox(node, n);
     place(node, n, origin);
     for (var k = 0; k < (n.kids || []).length; k++) await buildNode(n.kids[k], node, { x: n.x, y: n.y }, ctx);
+    if (ctx.layout && n.al) applyLayout(node, n, ctx);
   }
   node.name = n.name || node.name;
   tag(node, n);
@@ -223,8 +228,124 @@ async function buildNode(n, parent, origin, ctx) {
   return node;
 }
 
+// ---------------------------------------------------------------- auto layout
+// The export proposes auto layout (n.al) where the canvas children sit exactly where Figma would put them. It is set
+// here, then every child's laid-out box is compared with the canvas; more than 1px off anywhere and the frame goes
+// back to absolute positions. What was built is kept in pluginData (alb, szb) so the return can tell edits apart.
+function layoutOf(node) {
+  var m = node.layoutMode;
+  var o = { mode: m === 'HORIZONTAL' ? 'H' : m === 'VERTICAL' ? 'V' : 'GRID',
+    pad: [node.paddingTop, node.paddingRight, node.paddingBottom, node.paddingLeft].map(function (v) { return round(v || 0); }),
+    sz: [node.layoutSizingHorizontal, node.layoutSizingVertical] };
+  if (m === 'GRID') {
+    var tr = function (t) { return t.type === 'HUG' ? { t: 'HUG' } : { t: t.type, v: round(t.value || 0) }; };
+    o.grid = { cols: node.gridColumnSizes.map(tr), rows: node.gridRowSizes.map(tr), cg: round(node.gridColumnGap || 0), rg: round(node.gridRowGap || 0) };
+  } else {
+    o.gap = round(node.itemSpacing || 0); o.main = node.primaryAxisAlignItems; o.cross = node.counterAxisAlignItems;
+    if (node.layoutWrap === 'WRAP') { o.wrap = true; o.cgap = round(node.counterAxisSpacing || 0); }
+  }
+  return o;
+}
+function childLayoutOf(k) {
+  var o = { sz: [k.layoutSizingHorizontal, k.layoutSizingVertical] };
+  if (k.parent && k.parent.layoutMode === 'GRID') o.gc = [k.gridRowAnchorIndex, k.gridColumnAnchorIndex, k.gridRowSpan, k.gridColumnSpan, k.gridChildHorizontalAlign, k.gridChildVerticalAlign];
+  return o;
+}
+function sizeChild(k, s, H) {
+  var sz = s.sz || ['FIXED', 'FIXED'];
+  if (k.type === 'TEXT') {
+    if (sz[0] === 'HUG') k.textAutoResize = 'WIDTH_AND_HEIGHT';
+    else {
+      // no slack in a row: it would push every later child 1px along
+      if (H && sz[0] === 'FIXED') k.resize(Math.max(1, s.w), k.height);
+      k.textAutoResize = 'HEIGHT';
+    }
+  }
+  k.layoutSizingHorizontal = sz[0];
+  k.layoutSizingVertical = sz[1];
+}
+// null when every child sits where the canvas has it, else what is off
+function layoutOff(node, n) {
+  if (Math.abs(node.width - n.w) > 1 || Math.abs(node.height - n.h) > 1) return 'its size became ' + round(node.width) + '×' + round(node.height) + ' (canvas ' + round(n.w) + '×' + round(n.h) + ')';
+  var spec = n.kids || [];
+  for (var i = 0; i < spec.length; i++) {
+    var s = spec[i], k = node.children[i];
+    if (!k || s.abs) continue;
+    var h = s.t === 'T' && s.ch != null ? s.ch : s.h;
+    var dx = k.x - (s.x - n.x), dy = k.y - (s.y - n.y), dw = k.width - s.w, dh = k.height - h;
+    if (s.t === 'T' && s.sz && s.sz[0] !== 'HUG') dw = Math.min(Math.abs(dw), Math.abs(dw - 1)); // a text box may keep its 1px slack
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1 || Math.abs(dw) > 1 || Math.abs(dh) > 1) return '"' + (s.name || k.name) + '" is ' + round(dx) + ', ' + round(dy) + ' off and ' + round(dw) + ', ' + round(dh) + ' bigger';
+  }
+  return null;
+}
+function undoLayout(node, n) {
+  node.children.forEach(function (k) { try { if ('layoutSizingHorizontal' in k) { k.layoutSizingHorizontal = 'FIXED'; k.layoutSizingVertical = 'FIXED'; } } catch (e) {} });
+  node.layoutMode = 'NONE';
+  node.resize(Math.max(0.01, n.w), Math.max(0.01, n.h));
+  var spec = n.kids || [], origin = { x: n.x, y: n.y };
+  for (var i = 0; i < spec.length; i++) {
+    var s = spec[i], k = node.children[i];
+    if (!k) continue;
+    if (k.type === 'TEXT') placeText(k, s, origin);
+    else {
+      if (s.t !== 'S' && (Math.abs(k.width - s.w) > 0.01 || Math.abs(k.height - s.h) > 0.01)) k.resize(Math.max(0.01, s.w), Math.max(0.01, s.h));
+      place(k, s, origin);
+    }
+  }
+}
+function applyLayout(node, n, ctx) {
+  var al = n.al, spec = n.kids || [], kids = node.children.slice();
+  if (kids.length !== spec.length) return;
+  var origin = { x: n.x, y: n.y };
+  try {
+    if (al.mode === 'GRID') {
+      var g = al.grid;
+      // children out first: a cell taken by an auto-placed child can't be given to another
+      var hold = figma.createFrame();
+      figma.currentPage.appendChild(hold);
+      kids.forEach(function (k) { hold.appendChild(k); });
+      node.layoutMode = 'GRID';
+      node.gridRowCount = g.rows.length; node.gridColumnCount = g.cols.length;
+      node.gridRowGap = g.rg; node.gridColumnGap = g.cg;
+      g.cols.forEach(function (t, i) { node.gridColumnSizes[i].type = t.t; if (t.t !== 'HUG') node.gridColumnSizes[i].value = t.v; });
+      g.rows.forEach(function (t, i) { node.gridRowSizes[i].type = t.t; if (t.t !== 'HUG') node.gridRowSizes[i].value = t.v; });
+      kids.forEach(function (k, i) { node.appendChildAt(k, spec[i].gc[0], spec[i].gc[1]); });
+      hold.remove();
+      kids.forEach(function (k, i) {
+        var c = spec[i].gc;
+        k.gridRowSpan = c[2]; k.gridColumnSpan = c[3];
+        k.gridChildHorizontalAlign = c[4]; k.gridChildVerticalAlign = c[5];
+      });
+    } else {
+      node.layoutMode = al.mode === 'H' ? 'HORIZONTAL' : 'VERTICAL';
+      if (al.wrap) { node.layoutWrap = 'WRAP'; node.counterAxisSpacing = al.cgap || 0; }
+      node.itemSpacing = al.gap || 0;
+      node.primaryAxisAlignItems = al.main;
+      node.counterAxisAlignItems = al.cross;
+    }
+    node.paddingTop = al.pad[0]; node.paddingRight = al.pad[1]; node.paddingBottom = al.pad[2]; node.paddingLeft = al.pad[3];
+    for (var i = 0; i < kids.length; i++) {
+      if (spec[i].abs) { kids[i].layoutPositioning = 'ABSOLUTE'; if (kids[i].type === 'TEXT') placeText(kids[i], spec[i], origin); else place(kids[i], spec[i], origin); }
+      else sizeChild(kids[i], spec[i], al.mode === 'H');
+    }
+    // its own sizing: hug or fixed here; fill is set by its parent's layout
+    var own = n.sz || ['FIXED', 'FIXED'];
+    node.resize(Math.max(0.01, n.w), Math.max(0.01, n.h)); // fixed axes at the canvas size; resize leaves both fixed
+    node.layoutSizingHorizontal = own[0] === 'HUG' ? 'HUG' : 'FIXED';
+    node.layoutSizingVertical = own[1] === 'HUG' ? 'HUG' : 'FIXED';
+    var off = layoutOff(node, n);
+    if (off) { undoLayout(node, n); ctx.fallbacks.push(n.name + ': ' + off); return; }
+    node.setPluginData('alb', JSON.stringify(layoutOf(node)));
+    node.children.forEach(function (k, i) { if (!spec[i].abs) k.setPluginData('szb', JSON.stringify(childLayoutOf(k))); });
+    ctx.autoLayout++;
+  } catch (e) {
+    try { if (node.children.length !== kids.length) kids.forEach(function (k) { if (k.parent !== node) node.appendChild(k); }); undoLayout(node, n); } catch (e2) {}
+    ctx.fallbacks.push(n.name + ': ' + (e && e.message || e));
+  }
+}
+
 async function build(bundle, imageBytes) {
-  var ctx = { images: {}, imgmap: {}, warnings: [], count: 0, subs: {}, wsubs: {}, fonts: {} };
+  var ctx = { images: {}, imgmap: {}, warnings: [], count: 0, subs: {}, wsubs: {}, fonts: {}, layout: bundle.layout === 'auto', autoLayout: 0, fallbacks: [] };
   // fonts first: every (family, weight, italic) the artboard uses
   var want = bundle.fonts || [];
   for (var i = 0; i < want.length; i++) {
@@ -263,9 +384,12 @@ async function build(bundle, imageBytes) {
     id: bundle.id, board: bundle.board, stem: bundle.stem, canvas: bundle.canvas, srcHash: bundle.srcHash,
     exportedAt: bundle.exportedAt, builtAt: new Date().toISOString(), imgmap: ctx.imgmap, subs: ctx.subs, wsubs: ctx.wsubs,
   }));
+  if (ctx.layout) {
+    ctx.warnings.push('Auto layout: ' + ctx.autoLayout + ' frame(s)' + (ctx.fallbacks.length ? ', ' + ctx.fallbacks.length + ' kept absolute because Figma laid them out differently: ' + ctx.fallbacks.slice(0, 6).join('; ') + (ctx.fallbacks.length > 6 ? ' …' : '') : '') + '.');
+  }
   figma.currentPage.selection = [root];
   figma.viewport.scrollAndZoomIntoView([root]);
-  return { nodeId: root.id, layers: ctx.count, warnings: ctx.warnings };
+  return { nodeId: root.id, layers: ctx.count, warnings: ctx.warnings, autoLayout: ctx.autoLayout, fallbacks: ctx.fallbacks };
 }
 
 // ---------------------------------------------------------------- serialize
@@ -347,6 +471,15 @@ async function readNode(node, origin, ctx) {
   if (tpl !== '') { base.tpl = +tpl; base.role = node.getPluginData('role'); base.file = node.getPluginData('file') || undefined; var idx = node.getPluginData('idx'); if (idx !== '') base.idx = +idx; }
   if (node.visible === false) { base.visible = false; if (base.tpl == null) return null; return Object.assign({ t: 'F' }, base); }
   if ('opacity' in node && node.opacity < 1) base.op = round(node.opacity, 1000);
+  // auto layout: the child's sizing now and as built (szb), whether it is placed freely
+  var par = node.parent;
+  if (par && 'layoutMode' in par && par.layoutMode !== 'NONE') {
+    var cl = childLayoutOf(node);
+    base.sz = cl.sz; if (cl.gc) base.gc = cl.gc;
+    if (node.layoutPositioning === 'ABSOLUTE') base.abs = true;
+  }
+  var szb = node.getPluginData('szb');
+  if (szb) { try { var b0 = JSON.parse(szb); base.szb = b0.sz; if (b0.gc) base.gcb = b0.gc; } catch (e) {} }
   if ('blendMode' in node && node.blendMode !== 'PASS_THROUGH' && node.blendMode !== 'NORMAL') base.blend = node.blendMode;
 
   if (node.type === 'TEXT') {
@@ -382,6 +515,9 @@ async function readNode(node, origin, ctx) {
   var o = Object.assign({ t: node.type === 'RECTANGLE' && fill.length === 1 && fill[0].type === 'IMAGE' ? 'I' : node.type === 'GROUP' ? 'G' : 'F' }, base, {
     fill: fill, stroke: readStroke(node), radius: readRadius(node), fx: readEffects(node), clip: 'clipsContent' in node ? node.clipsContent : false,
   });
+  if ('layoutMode' in node && node.layoutMode !== 'NONE') o.lay = layoutOf(node);
+  var alb = node.getPluginData('alb');
+  if (alb) { try { o.alb = JSON.parse(alb); } catch (e) {} }
   if (node.type === 'ELLIPSE') o.radius = [base.w / 2, base.w / 2, base.w / 2, base.w / 2].map(function () { return round(Math.min(base.w, base.h) / 2); });
   if ('children' in node) {
     o.kids = [];

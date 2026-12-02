@@ -39,6 +39,92 @@ export default [
   { name: 'fidelity', layout: 'absolute', run: ({ bundle }) => fidelity(bundle, 'fidelity') },
 
   {
+    // the auto layout proposals drawn as flex and grid redraw the board as closely as absolute positions do
+    name: 'fidelity-auto', layout: 'auto',
+    async run({ bundle }) {
+      const c = await fidelity(bundle, 'fidelity-auto');
+      const al = [];
+      (function rec(n) { if (n.al) al.push(`${n.name}:${n.al.kind}:${n.al.mode}`); (n.kids || []).forEach(rec); })(bundle.root);
+      for (const want of ['Top:flex:H', 'Card:flex:V', 'Grid:grid:GRID', 'Tile:flex:V', 'Notes:block:V', 'Actions:flex:H', 'BtnGo:block:V'])
+        c.ok(al.includes(want), `${want} becomes auto layout (got ${al.join(', ')})`);
+      c.ok(bundle.stats.layout.skipped.some((s) => /^Coins: bare text/.test(s)), 'a row with bare text stays absolute');
+      return c;
+    },
+  },
+
+  {
+    // auto layout edits made in Figma come back as the flex/grid properties, with no moves
+    name: 'layout-edits', layout: 'auto',
+    async run({ data, bundle }) {
+      const c = new Check('layout-edits');
+      const ret = echo(bundle);
+      const t = index(ret.root);
+      t.named('Top').lay.pad = [18, 30, 18, 30];
+      t.named('Stars').lay.gap = 10;
+      t.named('Actions').lay.main = 'MIN';
+      t.named('Actions').kids.reverse();
+      t.named('StarOff').sz = ['FILL', 'FIXED'];
+      t.named('Grid').lay.grid.cg = 14;
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'patch', settle: true });
+      const lines = report(res).split('\n'), src = read(res);
+      c.has(lines, /layout of Top <div>: padding 18px 30px 18px 30px/, 'padding');
+      c.has(lines, /layout of Stars <div>: column-gap 10px/, 'spacing');
+      c.has(lines, /layout of Actions <div>: justify-content flex-start/, 'alignment');
+      c.has(lines, /reordered the children of Actions <div>: BtnGo <button>, BtnGhost <button>/, 'reorder');
+      c.has(lines, /width of StarOff <div> → fill the container/, 'fill');
+      c.has(lines, /layout of Grid <div>: column-gap 14px/, 'grid spacing');
+      c.hasNot(lines, /moved /, 'no layer moved');
+      c.ok(!/translate/.test(src) && !/data-fb/.test(src), 'no translate and no render tags in the source');
+      c.ok(/<div class="actions"[^>]*><button class="btn btn--go">Start quest<\/button><button class="btn btn--ghost">Later<\/button><\/div>/.test(src), 'the buttons swapped in the source');
+      c.ok(/class="star star--off" style="flex: 1 1 0px; min-width: 0"/.test(src), 'the star fills the row');
+      c.ok(res.check && res.check.over < 3, `visual check ${res.check && res.check.over}% (limit 3%)`);
+      return c;
+    },
+  },
+
+  {
+    // replace mode: a frame with auto layout comes back as flex and grid, not absolute positions
+    name: 'replace-auto', layout: 'auto',
+    async run({ data, bundle }) {
+      const c = new Check('replace-auto');
+      const ret = echo(bundle);
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'replace' });
+      const src = read(res);
+      c.ok(/data-node="Card" style="[^"]*display: flex; flex-direction: column[^"]*row-gap: 12px/.test(src), 'the card is a flex column with its gap');
+      c.ok(/data-node="Grid" style="[^"]*display: grid; grid-template-columns: 1fr 1fr 1fr/.test(src), 'the grid keeps its tracks');
+      c.ok(/data-node="Actions" style="[^"]*justify-content: flex-end/.test(src), 'the actions row keeps its alignment');
+      c.ok(res.check && res.check.over < 1, `visual check ${res.check && res.check.over}% (limit 1%)`);
+      return c;
+    },
+  },
+
+  {
+    // a text that grows inside auto layout pushes its siblings in Figma too: nothing is translated, and only the
+    // layers outside auto layout are counted in the reflow note
+    name: 'layout-text-grows', layout: 'auto',
+    async run({ data, bundle }) {
+      const c = new Check('layout-text-grows');
+      const ret = echo(bundle);
+      const t = index(ret.root);
+      const p = t.text(/^Finish three quests/);
+      p.chars += ' Bonus chests appear on weekends.';
+      p.runs[p.runs.length - 1].e = p.chars.length;
+      t.named('Notes').lay.gap = 10;
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'patch', settle: true });
+      const lines = report(res).split('\n'), src = read(res);
+      c.has(lines, /text of Text <p>: .*Bonus chests/, 'text applied');
+      c.has(lines, /Notes <div>: the spacing between its children changed in Figma, but on the canvas it comes from the children's margins/, 'block spacing explained');
+      c.hasNot(lines, /moved /, 'no layer moved');
+      c.ok(!/translate/.test(src), 'no translate in the source');
+      c.has(lines, /Reflow: "Finish three quests.*got taller/, 'the reflow note names the grown text');
+      return c;
+    },
+  },
+
+  {
     name: 'patch-absolute', layout: 'absolute',
     async run({ data, bundle }) {
       const c = new Check('patch-absolute');
@@ -86,6 +172,7 @@ export default [
       c.has(lines, /removed Text <p>/, 'tip deleted');
       c.has(lines, /text style of Title <h1>: font-size 24px/, 'title size');
       c.has(lines, /hid Coins <div>/, 'coins hidden');
+      c.has(lines, /Reflow: .*"The chest opens[^"]*" text was deleted/, 'the reflow note names the deleted tip');
       c.has(lines, /added the new layer "Ribbon"/, 'ribbon added');
       c.has(lines, /swapped the image in Image <img>.*new image/, 'image swapped');
       c.has(lines, /fill of StarOff/, 'third star lit');

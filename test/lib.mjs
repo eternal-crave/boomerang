@@ -16,10 +16,14 @@ export const clone = (o) => JSON.parse(JSON.stringify(o));
 // ---------------------------------------------------------------- the untouched return
 // What the plugin sends back for a frame nobody edited: the snapshot without export-only facts, text boxes 1px wider
 // (the plugin builds them so), image paints as Figma image hashes.
+// Auto layout comes back as the plugin reads it: lay (now) and alb (as built) on the frame, sz/szb on its children.
 export function echo(bundle, imgmap = {}) {
   const rec = (n) => {
     const o = clone({ ...n, kids: undefined });
-    for (const k of ['tag', 'pos', 'cb', 'opTpl', 'fi', 'cbx', 'bw', 'eb', 'alt']) delete o[k];
+    for (const k of ['tag', 'pos', 'cb', 'opTpl', 'fi', 'cbx', 'bw', 'eb', 'alt', 'al', 'ch']) delete o[k];
+    if (n.al) { const { kind, css, ...lay } = n.al; o.lay = clone({ ...lay, sz: n.sz || ['FIXED', 'FIXED'] }); o.alb = clone(o.lay); }
+    if (o.sz) o.szb = clone(o.sz);
+    if (o.gc) o.gcb = clone(o.gc);
     if (o.t === 'T') {
       if (o.auto !== 'WIDTH_AND_HEIGHT') { o.w += 1; o.x -= o.align === 'CENTER' ? 0.5 : o.align === 'RIGHT' ? 1 : 0; }
       const merged = [];
