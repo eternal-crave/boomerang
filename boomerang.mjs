@@ -22,6 +22,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { runtimeFile } from './lib/server.mjs';
+import { pairingKey, makeGuard, keyFile } from './lib/pairing.mjs';
+import { archiveExport } from './lib/snapshot.mjs';
 
 export const PORT = 7621;
 
@@ -69,8 +71,9 @@ async function cmdExport({ pos, opt }) {
   const canvasId = (opt['canvas-url'] || '').split('/').pop() || path.basename(path.resolve(canvasDir));
   const id = `${canvasId}-${board.replace(/\.dc\.html$/, '').replace(/[^A-Za-z0-9]+/g, '-')}`;
   const out = path.join(data, 'outbox', id);
+  archiveExport(data, id); // a frame built from the previous export can still come back
   fs.rmSync(out, { recursive: true, force: true });
-  const b = await exportBoard({ root: path.resolve(canvasDir), file: board, outDir: out,
+  const b = await exportBoard({ root: path.resolve(canvasDir), file: board, outDir: out, layout: opt.layout || 'auto',
     canvas: { url: opt['canvas-url'] || null, title: opt['canvas-title'] || null, version: opt.version || null, dir: path.resolve(canvasDir) } });
   const count = (n) => 1 + (n.kids || []).reduce((s, k) => s + count(k), 0);
   console.log(JSON.stringify({ id, out, layers: count(b.root) - 1, size: `${b.w}x${b.h}`, images: Object.keys(b.images).length, fonts: b.fonts.map((f) => `${f.fam} ${f.wt}`),
@@ -81,14 +84,21 @@ async function cmdServe() {
   const { startServer } = await import('./lib/server.mjs');
   const data = dataDir();
   fs.mkdirSync(path.join(data, 'outbox'), { recursive: true });
-  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+  // Any page open in a browser can call localhost, so every call except /api/hello needs the pairing key.
+  const key = pairingKey();
+  const guard = makeGuard(key);
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, x-boomerang-key', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
   const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', ...cors }); res.end(JSON.stringify(obj)); };
-  const body = (req) => new Promise((ok, bad) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => ok(Buffer.concat(c))); req.on('error', bad); });
-  const safe = (s) => /^[A-Za-z0-9._-]+$/.test(s);
+  const MAX_BODY = 200 * 1024 * 1024; // a frame with its PNG and new images; anything bigger is refused
+  const body = (req) => new Promise((ok, bad) => { const c = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > MAX_BODY) { req.destroy(); bad(Object.assign(new Error('too large'), { status: 413 })); } else c.push(d); }); req.on('end', () => ok(Buffer.concat(c))); req.on('error', bad); });
+  const safe = (s) => /^[A-Za-z0-9._-]{1,120}$/.test(s) && !/^\.+$/.test(s);
   const extra = async (req, res, url) => {
     if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return true; }
     const p = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    if (p[0] !== 'api') return false;
+    if (p[0] !== 'api') { json(res, 404, { error: 'not found' }); return true; }
+    if (p[1] === 'hello') { json(res, 200, { app: 'boomerang', v: 2 }); return true; }
+    const g = guard(req.headers['x-boomerang-key']);
+    if (g !== 'ok') { json(res, g === 'locked' ? 429 : 401, { error: g === 'locked' ? 'too many wrong pairing keys: try again in a minute' : 'pairing key needed' }); return true; }
     if (p[1] === 'state') { json(res, 200, { project: path.basename(path.dirname(data)), outbox: outboxList(data) }); return true; }
     if (p[1] === 'outbox' && p[2] && safe(p[2])) {
       const dir = path.join(data, 'outbox', p[2]);
@@ -104,6 +114,7 @@ async function cmdServe() {
       if (payload.png) fs.writeFileSync(path.join(dir, 'figma.png'), Buffer.from(payload.png, 'base64'));
       const newImages = {};
       for (const [hash, b64] of Object.entries(payload.newImages || {})) {
+        if (!/^[A-Za-z0-9]{1,64}$/.test(hash) || typeof b64 !== 'string') continue; // Figma image hashes are hex
         const buf = Buffer.from(b64, 'base64');
         const ext = buf[0] === 0x89 ? '.png' : buf[0] === 0xff ? '.jpg' : buf[0] === 0x47 ? '.gif' : '.png';
         fs.writeFileSync(path.join(dir, 'img', hash + ext), buf);
@@ -118,8 +129,9 @@ async function cmdServe() {
     json(res, 404, { error: 'unknown endpoint' });
     return true;
   };
-  const { port } = await startServer({ root: null, port: PORT, extra });
+  const { port } = await startServer({ root: null, port: +process.env.BOOMERANG_PORT || PORT, extra });
   console.log(`[boomerang] serving ${data} on http://localhost:${port} (Figma plugin: Boomerang). Ctrl+C to stop.`);
+  console.log(`[boomerang] pairing key: ${key} (enter it once in the Figma plugin; it is kept in ${keyFile()})`);
 }
 
 function runtimeInfo() {
@@ -133,7 +145,7 @@ function cmdStatus() {
   const data = dataDir();
   const inbox = path.join(data, 'inbox');
   const ins = fs.existsSync(inbox) ? fs.readdirSync(inbox).map((id) => ({ id, latest: latest(path.join(inbox, id)) })) : [];
-  console.log(JSON.stringify({ data, runtime: runtimeInfo(), outbox: outboxList(data).map(({ id, stem, built, exportedAt }) => ({ id, stem, exportedAt, builtInFigma: built || false })), inbox: ins }, null, 1));
+  console.log(JSON.stringify({ data, pairingKey: pairingKey(), runtime: runtimeInfo(), outbox: outboxList(data).map(({ id, stem, built, exportedAt }) => ({ id, stem, exportedAt, builtInFigma: built || false })), inbox: ins }, null, 1));
 }
 
 // The canvas runtime is the Design canvas's own code: it isn't shipped here. Read it from any canvas with the Artifact

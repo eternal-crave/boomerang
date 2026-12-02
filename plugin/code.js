@@ -413,7 +413,7 @@ async function serialize(frame, opts) {
   var png = opts && opts.png === false ? null : await frame.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: 1 } });
   return {
     v: 1, kind: 'figma-return', id: meta.id || null, board: meta.board || null, stem: meta.stem || null, canvas: meta.canvas || null,
-    srcHash: meta.srcHash || null, frameName: frame.name, figmaNodeId: frame.id, sentAt: new Date().toISOString(),
+    srcHash: meta.srcHash || null, exportedAt: meta.exportedAt || null, frameName: frame.name, figmaNodeId: frame.id, sentAt: new Date().toISOString(),
     root: root, imgmap: imgmap, subs: meta.subs || {}, wsubs: meta.wsubs || {}, newImages: newImages, png: png,
   };
 }
@@ -436,7 +436,13 @@ figma.on('selectionchange', function () { figma.ui.postMessage({ type: 'selectio
 
 figma.ui.onmessage = async function (msg) {
   try {
-    if (msg.type === 'hello') figma.ui.postMessage({ type: 'selection', info: selectionInfo() });
+    if (msg.type === 'hello') {
+      figma.ui.postMessage({ type: 'selection', info: selectionInfo() });
+      figma.ui.postMessage({ type: 'key', key: (await figma.clientStorage.getAsync('pairingKey')) || '' });
+    } else if (msg.type === 'set-key') {
+      await figma.clientStorage.setAsync('pairingKey', String(msg.key || ''));
+      figma.ui.postMessage({ type: 'key', key: String(msg.key || '') });
+    }
     else if (msg.type === 'build') {
       var res = await build(msg.bundle, msg.images);
       figma.ui.postMessage({ type: 'built', res: res, id: msg.bundle.id });

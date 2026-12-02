@@ -23,12 +23,15 @@
   .err { color: var(--danger); } .okc { color: var(--ok); }
   .empty { color: var(--sub); padding: 4px 0; }
   code { font-size: 11px; }
+  #pair { display: none; margin-top: 8px; gap: 6px; align-items: center; }
+  #pair input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); text-transform: uppercase; letter-spacing: .08em; }
 </style>
 </head>
 <body>
 <header>
   <h1>Boomerang</h1>
   <div class="sub" id="conn">Connecting to Boomerang…</div>
+  <div id="pair"><input id="key" placeholder="Pairing key, e.g. ABCD-2345" autocomplete="off" spellcheck="false"><button id="savekey">Pair</button></div>
 </header>
 <section>
   <h2>From the canvas</h2>
@@ -43,10 +46,18 @@
 <script>
 const API = 'http://localhost:7621/api';
 const $ = (id) => document.getElementById(id);
-let selection = null, busy = false;
+let selection = null, busy = false, KEY = null;
 const say = (html, cls) => { $('status').innerHTML = cls ? `<span class="${cls}">${html}</span>` : html; };
 const post = (msg) => parent.postMessage({ pluginMessage: msg }, '*');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// every call carries the pairing key that `boomerang serve` prints
+const api = (p, opts = {}) => fetch(API + p, Object.assign({}, opts, { headers: Object.assign({ 'x-boomerang-key': KEY || '' }, opts.headers || {}) }));
+function needKey(why) {
+  $('pair').style.display = 'flex';
+  $('conn').innerHTML = '<span class="err">' + esc(why) + '</span> Enter the pairing key that <code>boomerang serve</code> prints (Claude can tell you).';
+}
+$('savekey').onclick = () => { post({ type: 'set-key', key: $('key').value.trim() }); };
 
 function b64(u8) {
   let s = '';
@@ -56,7 +67,10 @@ function b64(u8) {
 
 async function refresh() {
   try {
-    const r = await fetch(API + '/state');
+    if (KEY === null) return; // the key comes from client storage first
+    const r = await api('/state');
+    if (r.status === 401 || r.status === 429) { const e = await r.json(); needKey(r.status === 401 ? (KEY ? 'Wrong pairing key.' : 'Not paired yet.') : e.error); $('outbox').innerHTML = ''; return; }
+    $('pair').style.display = 'none';
     const st = await r.json();
     $('conn').textContent = 'Boomerang running · ' + (st.project || '');
     const list = st.outbox || [];
@@ -74,10 +88,10 @@ async function importOne(id) {
   if (busy) return; busy = true;
   try {
     say('Downloading ' + esc(id) + '…');
-    const bundle = await (await fetch(`${API}/outbox/${encodeURIComponent(id)}/bundle`)).json();
+    const bundle = await (await api(`/outbox/${encodeURIComponent(id)}/bundle`)).json();
     const images = {};
     for (const [key, info] of Object.entries(bundle.images || {})) {
-      const r = await fetch(`${API}/outbox/${encodeURIComponent(id)}/img/${encodeURIComponent(info.file)}`);
+      const r = await api(`/outbox/${encodeURIComponent(id)}/img/${encodeURIComponent(info.file)}`);
       images[key] = new Uint8Array(await r.arrayBuffer());
     }
     say('Building ' + esc(bundle.stem) + ' in Figma…');
@@ -94,6 +108,7 @@ $('send').onclick = () => {
 window.onmessage = async (ev) => {
   const msg = ev.data.pluginMessage;
   if (!msg) return;
+  if (msg.type === 'key') { KEY = msg.key || ''; $('key').value = KEY; refresh(); return; }
   if (msg.type === 'selection') {
     selection = msg.info;
     if (selection.ok) {
@@ -107,7 +122,7 @@ window.onmessage = async (ev) => {
     busy = false;
     const w = msg.res.warnings || [];
     say(`Built <b>${msg.res.layers}</b> layers.` + (w.length ? '<br><span class="sub">' + w.map(esc).join('<br>') + '</span>' : ''), 'okc');
-    fetch(`${API}/outbox/${encodeURIComponent(msg.id)}/built`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nodeId: msg.res.nodeId, warnings: w }) }).catch(() => {});
+    api(`/outbox/${encodeURIComponent(msg.id)}/built`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nodeId: msg.res.nodeId, warnings: w }) }).catch(() => {});
   } else if (msg.type === 'serialized') {
     const p = msg.payload;
     try {
@@ -115,7 +130,7 @@ window.onmessage = async (ev) => {
       const body = Object.assign({}, p, { png: p.png ? b64(p.png) : null, newImages: {} });
       for (const [h, bytes] of Object.entries(p.newImages || {})) body.newImages[h] = b64(bytes);
       const id = p.id || ('new-' + p.frameName.replace(/[^A-Za-z0-9]+/g, '') + '-' + Date.now());
-      const r = await fetch(`${API}/inbox/${encodeURIComponent(id)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const r = await api(`/inbox/${encodeURIComponent(id)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const res = await r.json();
       if (!r.ok) throw new Error(res.error || r.statusText);
       say(`Sent <b>${esc(p.frameName)}</b>. Now tell Claude: <i>bring ${esc(p.stem || p.frameName)} back to the canvas</i>.`, 'okc');
