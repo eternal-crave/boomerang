@@ -268,6 +268,29 @@ export default [
   },
 
   {
+    // a centred caption that hugs its words: Figma grows it from its centre when retyped, which is not a move
+    name: 'centred-text-grows', layout: 'absolute',
+    async run({ data, bundle }) {
+      const c = new Check('centred-text-grows');
+      const ret = echo(bundle);
+      const t = index(ret.root);
+      const later = t.text(/^Later$/);
+      c.ok(later.align === 'CENTER' && later.auto === 'WIDTH_AND_HEIGHT', 'the sample caption is centred and hugs its words');
+      const grow = later.w * 0.6;
+      later.chars = 'Not now';
+      later.runs = later.runs.map((r) => ({ ...r, e: later.chars.length }));
+      later.x -= grow / 2; later.w += grow;
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'patch', settle: true });
+      const lines = report(res).split('\n');
+      c.has(lines, /Not now/, 'caption retyped');
+      c.ok(!lines.some((l) => /moved .*(Later|Not now)|text moved inside its box/.test(l)), 'the grown caption is not reported as moved');
+      c.ok(/>Not now</.test(read(res)), 'source has the new caption');
+      return c;
+    },
+  },
+
+  {
     // the local API answers only with the pairing key, and locks after repeated wrong keys
     name: 'pairing', layout: 'absolute',
     async run({ data }) {

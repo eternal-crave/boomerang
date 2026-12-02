@@ -128,11 +128,18 @@ function place(node, n, origin) {
   if (n.op != null && n.op < 1) node.opacity = n.op;
   if (n.blend) { try { node.blendMode = n.blend; } catch (e) { /* unknown blend */ } }
 }
-// a text box 1px wider than the browser's (shifted for centred/right text), so Figma wraps the same lines
+// a text box 1px wider than the browser's (shifted for centred/right text), so Figma wraps the same lines.
+// Text that hugs its content shrinks to the words, while the browser's box is often wider (a label stretched by flex,
+// a button caption): centred and right-aligned text keeps its place at the centre or right edge of that box.
 function placeText(node, n, origin) {
   var slack = 1, x0 = n.x;
-  if (n.auto === 'WIDTH_AND_HEIGHT') node.textAutoResize = 'WIDTH_AND_HEIGHT';
-  else {
+  if (n.auto === 'WIDTH_AND_HEIGHT') {
+    node.textAutoResize = 'WIDTH_AND_HEIGHT';
+    if (n.align === 'CENTER' || n.align === 'RIGHT') {
+      x0 = n.align === 'CENTER' ? n.x + (n.w - node.width) / 2 : n.x + n.w - node.width;
+      n = Object.assign({}, n, { w: node.width });
+    }
+  } else {
     node.resize(Math.max(1, n.w + slack), Math.max(1, n.h));
     node.textAutoResize = n.auto === 'NONE' ? 'NONE' : 'HEIGHT';
     if (n.align === 'CENTER') x0 -= slack / 2; else if (n.align === 'RIGHT') x0 -= slack;

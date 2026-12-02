@@ -20,6 +20,9 @@ General rules learned from round trips. Each one says what goes wrong, why, and 
   note names the cause. Judge the edits themselves.
 - **Text boxes in Figma are 1px wider than in the browser**, so Figma wraps the same lines. The return allows for
   that 1px, so don't report it as an edit.
+- **Centred and right-aligned labels that hug their words** are placed at the centre or right edge of the browser's
+  box, which is often wider than the words (a caption stretched by flex). The return compares that anchor, so a label
+  retyped in Figma, which grows from its alignment, doesn't count as moved.
 - **Fonts.** Generic families come out as the platform font the browser drew with. A family Figma lacks shows as
   Inter, and a weight it lacks shows as the nearest style. None of these counts as an edit, and the plugin warns
   about each.
