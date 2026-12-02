@@ -1,0 +1,20 @@
+{
+  "name": "boomerang",
+  "version": "0.2.0",
+  "description": "Round-trip Claude Design canvas artboards through Figma: export them as real layers, edit in Figma, and bring the edits back as minimal changes to the artboard source.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "boomerang": "boomerang.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "~1.49.1"
+  }
+}

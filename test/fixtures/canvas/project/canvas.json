@@ -1,0 +1,11 @@
+{
+ "v": 3,
+ "createdOnFiles": { "v": 1, "at": "2026-12-02T00:00:00Z" },
+ "title": "Boomerang sample",
+ "launch": { "view": "canvas", "page": "screens" },
+ "pages": [{ "id": "screens", "name": "Screens" }],
+ "boards": {
+  "Sample.dc.html": { "x": 0, "y": 0, "w": 390, "h": 844, "title": "Daily quests", "page": "screens" }
+ },
+ "order": ["Sample.dc.html"]
+}

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sample · Daily quests</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.screen{position:relative;width:390px;height:844px;overflow:hidden;background:#f4f1ea;font-family:system-ui, sans-serif;color:#23201b}
+.top{display:flex;align-items:center;justify-content:space-between;padding:18px 20px}
+.title{font-size:22px;font-weight:700;margin:0}
+.coins{display:flex;align-items:center;gap:6px;padding:6px 12px 6px 8px;background:#fff;border-radius:999px;box-shadow:0 1px 2px rgba(0,0,0,.12);font-weight:600;font-size:15px}
+.card{position:relative;margin:4px 20px 0;padding:20px;background:#fff;border-radius:18px;box-shadow:0 6px 18px rgba(35,32,27,.1);display:flex;flex-direction:column;gap:12px}
+.card h2{margin:0;font-size:18px;line-height:1.3}
+.card p{margin:0;font-size:14px;line-height:1.45;color:#5d574c}
+.badge{position:absolute;top:-10px;right:16px;padding:3px 10px;border-radius:8px;background:#ffb52e;font-size:12px;font-weight:800;letter-spacing:.5px}
+.track{height:10px;border-radius:5px;background:#ece6da;overflow:hidden}
+.fill{width:62%;height:100%;border-radius:5px;background:linear-gradient(90deg,#4cb782,#2f9e6b)}
+.row{display:flex;justify-content:space-between;font-size:14px}
+.stars{display:flex;gap:6px}
+.star{width:28px;height:28px;background:#ffc828;clip-path:polygon(50% 0%,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%)}
+.star--off{background:#e2dbcd}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 20px 0}
+.tile{background:#fff;border-radius:14px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:6px}
+.tile img{width:100%;height:64px;object-fit:cover;border-radius:8px;display:block}
+.tile span{font-size:13px;font-weight:600}
+.notes{margin:18px 20px 0}
+.notes h3{margin:0 0 6px;font-size:15px}
+.notes p{margin:0 0 6px;font-size:13px;line-height:1.4;color:#5d574c}
+.actions{display:flex;justify-content:flex-end;gap:12px;margin:18px 20px 0}
+.btn{border:0;border-radius:12px;padding:12px 18px;font:inherit;font-size:15px;font-weight:700}
+.btn--ghost{background:transparent;box-shadow:inset 0 0 0 2px #d8d0c0;color:#23201b}
+.btn--go{background:#2f6fe4;color:#fff}
+.mute{position:absolute;left:20px;bottom:24px;width:44px;height:44px;border-radius:50%;background:#23201b url(img/sound.svg) center / 22px 22px no-repeat}
+</style>
+</helmet>
+<div class="screen" data-node="Screen">
+  <div class="top">
+    <h1 class="title">Daily quests</h1>
+    <div class="coins"><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" fill="#ffc828" stroke="#c98d00" stroke-width="2"/></svg>1,250</div>
+  </div>
+  <div class="card">
+    <div class="badge">NEW</div>
+    <h2>Hello, {{player}}</h2>
+    <p>Finish three quests today to open the weekly chest. Rewards reset at midnight.</p>
+    <div class="track"><div class="fill"></div></div>
+    <sc-for list="{{stats}}" as="s"><div class="row"><span>{{s.label}}</span><b>{{s.value}}</b></div></sc-for>
+    <div class="stars"><div class="star"></div><div class="star"></div><div class="star star--off"></div></div>
+  </div>
+  <div class="grid">
+    <div class="tile"><img src="img/forest.png" alt="Forest"><span>Forest</span></div>
+    <div class="tile"><img src="img/desert.png" alt="Desert"><span>Desert</span></div>
+    <div class="tile"><img src="img/snow.png" alt="Snow"><span>Snow</span></div>
+  </div>
+  <div class="notes">
+    <h3>Tips</h3>
+    <p>Quests with a star give double coins.</p>
+    <p>The chest opens once all three bars are full.</p>
+  </div>
+  <div class="actions"><button class="btn btn--ghost">Later</button><button class="btn btn--go">Start quest</button></div>
+  <div class="mute"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { player: 'Robin', stats: [{ label: 'Quests done', value: '2 / 3' }, { label: 'Streak', value: '5 days' }] };
+}
+}
+</script>
+</body>
+</html>

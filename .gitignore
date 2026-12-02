@@ -1,0 +1,8 @@
+node_modules/
+# The canvas runtime belongs to the Design canvas; each machine fetches its own copy (see README, "Setup").
+runtime/*
+!runtime/README.md
+# Test output and per-project data
+test/.out/
+.boomerang/
+*.log

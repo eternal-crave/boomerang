@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg: var(--figma-color-bg, #fff); --fg: var(--figma-color-text, #1e1e1e); --sub: var(--figma-color-text-secondary, #6b6b6b);
+    --line: var(--figma-color-border, #e6e6e6); --brand: var(--figma-color-bg-brand, #0d99ff); --onbrand: var(--figma-color-text-onbrand, #fff);
+    --danger: var(--figma-color-text-danger, #d1332e); --ok: var(--figma-color-text-success, #14ae5c); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 12px/1.45 Inter, system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 13px; margin: 0 0 2px; font-weight: 600; }
+  .sub { color: var(--sub); }
+  section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--sub); margin: 0 0 8px; font-weight: 600; }
+  .item { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+  .item .meta { flex: 1; min-width: 0; }
+  .item b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 5px; padding: 6px 12px; background: var(--brand); color: var(--onbrand); cursor: pointer; }
+  button.ghost { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  #status { padding: 10px 14px; min-height: 40px; }
+  .err { color: var(--danger); } .okc { color: var(--ok); }
+  .empty { color: var(--sub); padding: 4px 0; }
+  code { font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Boomerang</h1>
+  <div class="sub" id="conn">Connecting to Boomerang…</div>
+</header>
+<section>
+  <h2>From the canvas</h2>
+  <div id="outbox"><div class="empty">Nothing waiting.</div></div>
+</section>
+<section>
+  <h2>Back to the canvas</h2>
+  <div id="sel" class="empty">Select an artboard frame.</div>
+  <div style="margin-top:8px"><button id="send" disabled>Send back</button></div>
+</section>
+<div id="status"></div>
+<script>
+const API = 'http://localhost:7621/api';
+const $ = (id) => document.getElementById(id);
+let selection = null, busy = false;
+const say = (html, cls) => { $('status').innerHTML = cls ? `<span class="${cls}">${html}</span>` : html; };
+const post = (msg) => parent.postMessage({ pluginMessage: msg }, '*');
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function b64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function refresh() {
+  try {
+    const r = await fetch(API + '/state');
+    const st = await r.json();
+    $('conn').textContent = 'Boomerang running · ' + (st.project || '');
+    const list = st.outbox || [];
+    $('outbox').innerHTML = list.length ? list.map((o) => `
+      <div class="item"><div class="meta"><b>${esc(o.stem)}</b><span class="sub">${esc(o.canvasTitle || '')} · ${o.w}×${o.h} · ${esc(o.when)}</span></div>
+      <button data-id="${esc(o.id)}" class="imp">Import</button></div>`).join('') : '<div class="empty">Nothing waiting. Ask Claude to send an artboard to Figma.</div>';
+    document.querySelectorAll('button.imp').forEach((b) => b.onclick = () => importOne(b.dataset.id));
+  } catch (e) {
+    $('conn').innerHTML = '<span class="err">Boomerang is not running.</span> Ask Claude to start it, or run <code>boomerang serve</code>.';
+    $('outbox').innerHTML = '';
+  }
+}
+
+async function importOne(id) {
+  if (busy) return; busy = true;
+  try {
+    say('Downloading ' + esc(id) + '…');
+    const bundle = await (await fetch(`${API}/outbox/${encodeURIComponent(id)}/bundle`)).json();
+    const images = {};
+    for (const [key, info] of Object.entries(bundle.images || {})) {
+      const r = await fetch(`${API}/outbox/${encodeURIComponent(id)}/img/${encodeURIComponent(info.file)}`);
+      images[key] = new Uint8Array(await r.arrayBuffer());
+    }
+    say('Building ' + esc(bundle.stem) + ' in Figma…');
+    post({ type: 'build', bundle, images });
+  } catch (e) { busy = false; say('Import failed: ' + esc(e.message), 'err'); }
+}
+
+$('send').onclick = () => {
+  if (busy || !selection || !selection.ok) return;
+  busy = true; say('Reading ' + esc(selection.name) + '…');
+  post({ type: 'serialize', opts: {} });
+};
+
+window.onmessage = async (ev) => {
+  const msg = ev.data.pluginMessage;
+  if (!msg) return;
+  if (msg.type === 'selection') {
+    selection = msg.info;
+    if (selection.ok) {
+      const b = selection.bridge;
+      $('sel').innerHTML = `<b>${esc(selection.name)}</b> <span class="sub">${selection.w}×${selection.h}</span><br><span class="sub">${b
+        ? 'Changes go back onto canvas artboard ' + esc(b.board) + '.'
+        : 'Not from the canvas: it goes back as a new artboard.'}</span>`;
+      $('send').disabled = false;
+    } else { $('sel').innerHTML = '<span class="empty">Select one artboard frame (or any layer inside it).</span>'; $('send').disabled = true; }
+  } else if (msg.type === 'built') {
+    busy = false;
+    const w = msg.res.warnings || [];
+    say(`Built <b>${msg.res.layers}</b> layers.` + (w.length ? '<br><span class="sub">' + w.map(esc).join('<br>') + '</span>' : ''), 'okc');
+    fetch(`${API}/outbox/${encodeURIComponent(msg.id)}/built`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nodeId: msg.res.nodeId, warnings: w }) }).catch(() => {});
+  } else if (msg.type === 'serialized') {
+    const p = msg.payload;
+    try {
+      say('Sending ' + esc(p.frameName) + ' to Boomerang…');
+      const body = Object.assign({}, p, { png: p.png ? b64(p.png) : null, newImages: {} });
+      for (const [h, bytes] of Object.entries(p.newImages || {})) body.newImages[h] = b64(bytes);
+      const id = p.id || ('new-' + p.frameName.replace(/[^A-Za-z0-9]+/g, '') + '-' + Date.now());
+      const r = await fetch(`${API}/inbox/${encodeURIComponent(id)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await r.json();
+      if (!r.ok) throw new Error(res.error || r.statusText);
+      say(`Sent <b>${esc(p.frameName)}</b>. Now tell Claude: <i>bring ${esc(p.stem || p.frameName)} back to the canvas</i>.`, 'okc');
+    } catch (e) { say('Send failed: ' + esc(e.message), 'err'); }
+    busy = false;
+  } else if (msg.type === 'error') { busy = false; say(esc(msg.message), 'err'); }
+};
+
+post({ type: 'hello' });
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

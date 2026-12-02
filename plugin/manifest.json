@@ -1,0 +1,20 @@
+{
+  "name": "Boomerang",
+  "id": "boomerang-dev",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": [
+    "figma"
+  ],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": [
+      "none"
+    ],
+    "devAllowedDomains": [
+      "http://localhost:7621"
+    ],
+    "reasoning": "Talks only to the local Boomerang server (boomerang serve) on this computer."
+  }
+}
