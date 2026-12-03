@@ -52,14 +52,19 @@ The `boomerang` skill in `skill/` tells Claude how to run the round trip. There 
    its blob id (`/_blob/<id>` → `blobs/<id>.png`).
 2. **Export** the artboard:
    `node boomerang.mjs export <mirror dir> <Board.dc.html> --canvas-url <url> --canvas-title <title> --version <version id> [--layout auto]`
+   The export checks itself: `notTranslated` lists CSS with no Figma match, and `preflight` redraws the exported
+   layers and names every area that will look different in Figma (`preflight.png` shows where).
 3. **Serve**: `node boomerang.mjs serve`. Keep it running while you work in Figma.
 4. **In Figma**: run Boomerang → **Import**. Edit freely. Select the frame, or any layer in it → **Send back**.
+   To check an imported frame, export it from Figma as a 1x PNG and run `node boomerang.mjs check <id> <frame.png>`:
+   it names every area that came out different from the canvas.
 5. **Apply**: read the artboard from the canvas again, since the canvas may have changed meanwhile. Then run
    `node boomerang.mjs apply <id> --live <that file>`. The result goes to `inbox/<id>/<stamp>/result/`:
    - `project/<Board>.dc.html`
    - `upload/`: images that are new in Figma
    - `report.md`: what was applied, what was not, and notes
-   - `canvas.png` and `diff.png`: the patched artboard against Figma's own render
+   - `canvas.png` and `diff.png`: the patched artboard against Figma's own render. Every area where they still differ
+     is named in the report: under Not applied when no change explains it, in the Layout note when the canvas reflowed
 6. **New images**: upload `result/upload/*` as canvas assets and write the results into `blobs.json`: `/_blob/<id>`
    per name or hash, as JSON. Then run `node boomerang.mjs fill <id> blobs.json`.
 7. **Publish** `result/project/<Board>.dc.html` to the canvas (`url`, `root` = the result folder). If the publish is
@@ -160,11 +165,12 @@ The report names each of these whenever it happens.
 
 | File | Role |
 |---|---|
-| `boomerang.mjs` | CLI: export, serve, status, apply, fill, runtime |
+| `boomerang.mjs` | CLI: export, serve, status, apply, fill, check, runtime |
 | `lib/walk.js` | runs in the rendered artboard; turns the live DOM into the layer tree and proposes auto layout |
 | `lib/export.mjs`, `lib/render.mjs`, `lib/server.mjs` | rendering through a local copy of the canvas runtime |
 | `lib/patch.mjs`, `lib/source.mjs`, `lib/css.mjs` | the minimal source edits for a return |
 | `lib/apply.mjs` | the return path: patch or replace, settle, visual check, report |
+| `lib/diff.mjs`, `lib/check.mjs` | pixel diffs that name the differing areas by layer; `check` for a built frame |
 | `lib/snapshot.mjs` | export history, and lining up a changed artboard with the export |
 | `lib/sanitize.mjs`, `lib/pairing.mjs` | cleaning what comes back; the pairing key |
 | `lib/fig2html.mjs` | a Figma tree as an artboard: absolute, flex and grid (replace mode, tests) |

@@ -15,4 +15,6 @@
 | Images missing in Figma | An upload was not mirrored into `blobs/` | Mirror every `/_blob/<id>` the board uses, then export again |
 | `fill` prints `stillMissing: true` | A `blobs.json` key doesn't match the upload's file stem, or a value is not `/_blob/<id>` | Key by the file stem (`fb-<hash>`) and use the upload's own link |
 | Publish refused (conflict) | The canvas changed after your read | Re-read, re-run `apply --live`, publish the new result |
+| Export: `preflight` names areas, or `check` names areas in a built frame | The board uses something the tool doesn't translate yet (a CSS feature, a picture that didn't load); `notTranslated` often names it | Look at `preflight.png` / `check.png`. Tell the user before they import. Fix the tool (walker, export, plugin) with a test, then export again |
+| Report: "moved or resized in Figma, but nothing in this return carries it", or "nothing in this return explains it" | The designer changed something the return doesn't read yet | Make that change on the canvas by hand, tell the user, and fix the patch (with a test) so the next return carries it |
 | Plugin: "kept absolute because Figma laid them out differently" | An auto layout frame did not match the canvas within 1px in Figma | Nothing to fix: those frames are built absolute. Mention it if the user wanted them to reflow |
