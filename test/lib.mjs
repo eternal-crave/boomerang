@@ -77,8 +77,17 @@ export async function figmaRender(bundle, ret, images, out) {
     fs.cpSync(bundle.canvas.dir, stage, { recursive: true });
     const names = {};
     for (const im of images) { const f = `fignew-${im.hash.slice(0, 8)}.png`; fs.writeFileSync(path.join(stage, 'project', f), im.bytes); names[im.hash] = f; }
-    const ctx = makeCtx({ blobUrl: (p) => (names[p.hash] || (p.hash ? ret.imgmap[p.hash] : p.src)) });
-    fs.writeFileSync(path.join(stage, 'project', '__fig.dc.html'), boardHtml(ret.root, ctx, {}));
+    // as the plugin builds the frame: exported pictures (a masked icon in its colour) and the exported SVG markup,
+    // which an untouched return doesn't carry; out is <data>/inbox/<id>/<stamp>/figma.png
+    const outImg = path.join(path.dirname(out), '..', '..', '..', 'outbox', bundle.id, 'img');
+    for (const im of Object.values(bundle.images || {})) if (fs.existsSync(path.join(outImg, im.file))) fs.copyFileSync(path.join(outImg, im.file), path.join(stage, 'project', 'fig-' + im.file));
+    const exported = (h) => { const im = h && h[0] === 'f' && bundle.images && bundle.images[h.slice(1)]; return im ? 'fig-' + im.file : null; };
+    const ctx = makeCtx({ blobUrl: (p) => (names[p.hash] || exported(p.hash) || (p.hash ? ret.imgmap[p.hash] : p.src)) });
+    const key = (n) => `${n.file}|${n.tpl}|${n.role || ''}|${n.idx ?? ''}`, svgs = new Map();
+    (function rec(n) { if (n.t === 'S') svgs.set(key(n), n.svg); (n.kids || []).forEach(rec); })(bundle.root);
+    const tree = clone(ret.root);
+    (function rec(n) { if (n.t === 'S' && !n.svg) n.svg = svgs.get(key(n)); (n.kids || []).forEach(rec); })(tree);
+    fs.writeFileSync(path.join(stage, 'project', '__fig.dc.html'), boardHtml(tree, ctx, {}));
     const b = await openBoard(browser, stage, '__fig.dc.html', bundle.viewport.w, bundle.viewport.h);
     await shootBoard(b.page, out);
     await b.close();

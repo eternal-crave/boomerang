@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { echo, index, remove, newImage, writeReturn, Check, OUT, FIXTURE } from './lib.mjs';
-import { applyReturn } from '../lib/apply.mjs';
+import { applyReturn, sortAreas } from '../lib/apply.mjs';
 import { exportBoard } from '../lib/export.mjs';
 import { archiveExport } from '../lib/snapshot.mjs';
 
@@ -12,9 +12,27 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 import { makeCtx, boardHtml } from '../lib/fig2html.mjs';
 import { withBrowser, openBoard, shootBoard } from '../lib/render.mjs';
 import { diffPng } from '../lib/diff.mjs';
+import { checkFrame } from '../lib/check.mjs';
 
 const read = (res) => fs.readFileSync(path.join(res.result, 'project', res.board), 'utf8');
 const report = (res) => fs.readFileSync(path.join(res.result, 'report.md'), 'utf8');
+
+// Paints a solid block into a PNG: an edit Figma shows that the return doesn't carry.
+async function paint(file, r, col = '#e0218a') {
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage();
+    const b64 = await page.evaluate(async ({ src, r, col }) => {
+      const i = new Image(); i.src = 'data:image/png;base64,' + src; await i.decode();
+      const cv = new OffscreenCanvas(i.naturalWidth, i.naturalHeight), x = cv.getContext('2d');
+      x.drawImage(i, 0, 0); x.fillStyle = col; x.fillRect(r.x, r.y, r.w, r.h);
+      const buf = new Uint8Array(await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer());
+      let s = ''; for (let k = 0; k < buf.length; k += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(k, k + 0x8000));
+      return btoa(s);
+    }, { src: fs.readFileSync(file).toString('base64'), r: { x: r.x, y: r.y, w: r.w, h: r.h }, col });
+    fs.writeFileSync(file, Buffer.from(b64, 'base64'));
+    await page.close();
+  });
+}
 
 // The exported tree drawn back by the converter, against the browser's own render of the board.
 async function fidelity(bundle, name) {
@@ -286,6 +304,144 @@ export default [
       c.has(lines, /Not now/, 'caption retyped');
       c.ok(!lines.some((l) => /moved .*(Later|Not now)|text moved inside its box/.test(l)), 'the grown caption is not reported as moved');
       c.ok(/>Not now</.test(read(res)), 'source has the new caption');
+      return c;
+    },
+  },
+
+  {
+    // a tinted icon drawn with a CSS mask (a colour cut out by a picture) goes to Figma as that picture in that colour
+    name: 'masked-icon', layout: 'absolute',
+    async run({ data }) {
+      const c = new Check('masked-icon');
+      const id = 'sample-mask';
+      const root = path.join(OUT, 'mask-canvas');
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.cpSync(FIXTURE, root, { recursive: true });
+      const file = path.join(root, 'project', 'Sample.dc.html');
+      const mask = '-webkit-mask: url(img/sound.svg) center / 100% 100% no-repeat; mask: url(img/sound.svg) center / 100% 100% no-repeat';
+      const icon = `<div class="tick" style="width: 24px; height: 24px; background: #1f9a3a; border: 2px solid #000; ${mask}"></div>`;
+      // mirrored copies (a chevron flipped to point up, an arrow flipped to point left)
+      const flips = `<div data-node="FlipY" style="width: 24px; height: 24px; background: #1c4882; ${mask}; transform: scaleY(-1)"></div>`
+        + `<div data-node="FlipX" style="width: 24px; height: 24px; background: #1c4882; ${mask}; transform: scaleX(-1)"></div>`;
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('<h3>Tips</h3>', '<h3>Tips</h3>' + icon + flips));
+      const out = path.join(data, 'outbox', id);
+      fs.rmSync(out, { recursive: true, force: true }); fs.rmSync(path.join(data, 'inbox', id), { recursive: true, force: true });
+      const bundle = await exportBoard({ root, file: 'Sample.dc.html', outDir: out, layout: 'absolute', canvas: { title: 'Boomerang sample', dir: root } });
+      const tick = index(bundle.root).find((n) => (n.fill || []).some((p) => p.tint), 'the masked icon');
+      const p = tick.fill[0];
+      c.ok(tick.fill.length === 1 && p.type === 'IMAGE' && p.fit === 'STRETCH' && p.tint.slice(0, 3).join() === '31,154,58', 'the icon is one image fill in its colour');
+      c.ok(!tick.stroke, 'the border the mask cuts away is left out');
+      c.ok(bundle.images[p.key] && /sound\.svg$/.test(bundle.images[p.key].orig) && fs.existsSync(path.join(out, 'img', bundle.images[p.key].file)), 'the tinted picture is in the export, traced to its mask');
+      c.ok(!bundle.stats.skipped.some((s) => /mask/.test(s)), 'no mask was skipped');
+      const t = index(bundle.root), fy = t.named('FlipY'), fx = t.named('FlipX');
+      c.ok(fy.fill[0].flipY && !fy.rot && fx.fill[0].flipY && Math.abs(fx.rot) === 180, 'mirrored icons: drawn flipped, a horizontal mirror also turned 180°');
+      c.ok(!p.flipY, 'the plain icon is not flipped');
+      const ret = echo(bundle);
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id, dir, ret, mode: 'patch', settle: false });
+      c.ok(!res.applied, 'an unchanged round trip changes nothing');
+      return c;
+    },
+  },
+
+  {
+    // a title that hugged its words is given a fixed width in Figma, so it wraps onto two lines
+    name: 'hugging-text-gets-fixed-width', layout: 'absolute',
+    async run({ data, bundle }) {
+      const c = new Check('hugging-text-gets-fixed-width');
+      const ret = echo(bundle);
+      const t = index(ret.root);
+      const title = t.text(/^Daily quests$/);
+      c.ok(title.auto === 'WIDTH_AND_HEIGHT' && title.role === 'text', 'the sample title hugs its words');
+      title.auto = 'HEIGHT'; title.w = 70; title.h *= 2;
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'patch', settle: true });
+      const lines = report(res).split('\n');
+      c.has(lines, /text box of .*70 wide, wrapping/, 'the new width is applied');
+      c.ok(!lines.some((l) => /moved .*Daily quests/.test(l)), 'the title is not reported as moved');
+      c.ok(/<h1 class="title" style="[^"]*width: 69px[^"]*white-space: normal/.test(read(res)), 'source gives the title its width and lets it wrap');
+      return c;
+    },
+  },
+
+  {
+    // the export redraws its own layers and names what wouldn't look the same in Figma; CSS it can't translate is listed
+    name: 'preflight', layout: 'absolute',
+    async run({ data, bundle }) {
+      const c = new Check('preflight');
+      c.ok(bundle.preflight && bundle.preflight.regions.length === 0, `the sample redraws as exported (got ${JSON.stringify(bundle.preflight && bundle.preflight.lines)})`);
+      const id = 'sample-preflight';
+      const root = path.join(OUT, 'preflight-canvas');
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.cpSync(FIXTURE, root, { recursive: true });
+      const file = path.join(root, 'project', 'Sample.dc.html');
+      const faded = '<div data-node="Faded" style="width: 60px; height: 60px; background: #e03030; filter: grayscale(1)"></div>';
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('<h3>Tips</h3>', '<h3>Tips</h3>' + faded));
+      const out = path.join(data, 'outbox', id);
+      fs.rmSync(out, { recursive: true, force: true });
+      const b = await exportBoard({ root, file: 'Sample.dc.html', outDir: out, layout: 'absolute', canvas: { title: 'Boomerang sample', dir: root } });
+      c.has(b.stats.skipped, /^the filter grayscale\(1\) of Faded at /, 'the filter is listed as not translated');
+      c.ok(b.preflight.lines.length === 1 && /^Faded around .* will look different in Figma$/.test(b.preflight.lines[0]), `the preflight names the layer (got ${JSON.stringify(b.preflight.lines)})`);
+      c.ok(fs.existsSync(path.join(out, 'preflight.png')) && !fs.existsSync(path.join(out, '.preflight')), 'its diff image is kept and the staging folder is gone');
+      return c;
+    },
+  },
+
+  {
+    // Figma's render differs where the return carries no change (an edit the tool doesn't read): the report says so,
+    // naming the layer, and `check` flags the same frame
+    name: 'unexplained-difference', layout: 'absolute',
+    async run({ data, bundle }) {
+      const c = new Check('unexplained-difference');
+      const ret = echo(bundle);
+      const dir = await writeReturn({ data, bundle, ret });
+      const tips = index(bundle.root).text(/^Tips$/);
+      await paint(path.join(dir, 'figma.png'), tips);
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'patch', settle: false });
+      c.ok(!res.applied, 'nothing is applied');
+      c.has(res.skipped, /"Tips".* around .*nothing in this return explains it/, 'the differing area is reported under Not applied, by its layer');
+      const chk = await checkFrame({ data, id: bundle.id, png: path.join(dir, 'figma.png') });
+      c.ok(!chk.ok && chk.areas.length === 1 && /"Tips".* around .* looks different in Figma/.test(chk.areas[0]), `check names the area (got ${JSON.stringify(chk.areas)})`);
+      const clean = await writeReturn({ data, bundle, ret: echo(bundle), stamp: 'sim-clean' });
+      c.ok((await checkFrame({ data, id: bundle.id, png: path.join(clean, 'figma.png') })).ok, 'check passes a frame drawn as exported');
+      return c;
+    },
+  },
+
+  {
+    // what still differs after a return is sorted by cause: a listed edit, a resize nothing carried, the canvas
+    // reflowing, a change in looks nothing carried
+    name: 'sort-areas', layout: 'absolute',
+    async run() {
+      const c = new Check('sort-areas');
+      const file = 'B.dc.html';
+      const tree = (card = {}) => ({ t: 'F', tpl: 0, file, name: 'Root', x: 0, y: 0, w: 400, h: 400, kids: [{ t: 'F', tpl: 1, file, name: 'Card', x: 10, y: 10, w: 100, h: 20, ...card }] });
+      const sort = (o) => sortAreas({ regions: [{ x: 0, y: 0, w: 240, h: 72, px: 500 }], file, touched: new Set(), ...o });
+      let s = sort({ figma: tree({ w: 200 }), canvas: tree(), snapshot: tree() });
+      c.ok(s.resized.length === 1 && /^Card around/.test(s.resized[0]), `a resize nothing carried is not applied (got ${JSON.stringify(s)})`);
+      s = sort({ figma: tree({ w: 200 }), canvas: tree({ w: 200 }), snapshot: tree(), touched: new Set([`${file}|1`]) });
+      c.ok(s.edited.length === 1, `a listed edit is checked by eye (got ${JSON.stringify(s)})`);
+      s = sort({ figma: tree(), canvas: tree({ y: 40 }), snapshot: tree() });
+      c.ok(s.layout.length === 1, `a layer the canvas moved is layout (got ${JSON.stringify(s)})`);
+      s = sort({ figma: tree(), canvas: tree(), snapshot: tree() });
+      c.ok(s.unexplained.length === 1, `a difference in looks alone is not applied (got ${JSON.stringify(s)})`);
+      return c;
+    },
+  },
+
+  {
+    // a blend mode set in Figma comes back as mix-blend-mode
+    name: 'blend-mode', layout: 'absolute',
+    async run({ data, bundle }) {
+      const c = new Check('blend-mode');
+      const ret = echo(bundle);
+      index(ret.root).named('Card').blend = 'MULTIPLY';
+      const dir = await writeReturn({ data, bundle, ret });
+      const res = await applyReturn({ data, id: bundle.id, dir, ret, mode: 'patch', settle: false });
+      const lines = report(res).split('\n');
+      c.has(lines, /blend mode of Card .*→ multiply/, 'the blend mode is applied');
+      c.ok(/<div class="card" style="[^"]*mix-blend-mode: multiply/.test(read(res)), 'source sets mix-blend-mode on the card');
+      c.hasNot(res.skipped, /nothing in this return explains it/, 'the visual check finds nothing unexplained');
       return c;
     },
   },

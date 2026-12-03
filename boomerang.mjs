@@ -10,6 +10,8 @@
 //        turn the latest return from Figma into <data>/inbox/<id>/<stamp>/result/: the new .dc.html, images to upload,
 //        report.md, and a visual check against Figma's own render
 //   boomerang fill <id> <blobs.json>      put uploaded image urls into the result (name or hash -> /_blob/<id>)
+//   boomerang check <id> <frame.png>      the frame Figma built from <id>, exported at 1x, against the export: names
+//        every area that came out different (exit code 2 when one does)
 //   boomerang runtime [<file>]            install the canvas runtime (artifact-type/dc-runtime.js read from a canvas)
 //
 // Data lives in <project root>/.boomerang/ (the nearest folder up from here that has .boomerang/ or .git/; override
@@ -77,7 +79,18 @@ async function cmdExport({ pos, opt }) {
     canvas: { url: opt['canvas-url'] || null, title: opt['canvas-title'] || null, version: opt.version || null, dir: path.resolve(canvasDir) } });
   const count = (n) => 1 + (n.kids || []).reduce((s, k) => s + count(k), 0);
   console.log(JSON.stringify({ id, out, layers: count(b.root) - 1, size: `${b.w}x${b.h}`, images: Object.keys(b.images).length, fonts: b.fonts.map((f) => `${f.fam} ${f.wt}`),
-    notShown: b.stats.pseudo ? `${b.stats.pseudo} ::before/::after decorations (they stay on the canvas)` : undefined, renderErrors: b.renderErrors.length ? b.renderErrors : undefined }, null, 1));
+    notShown: b.stats.pseudo ? `${b.stats.pseudo} ::before/::after decorations (they stay on the canvas)` : undefined, renderErrors: b.renderErrors.length ? b.renderErrors : undefined,
+    notTranslated: b.stats.skipped.length ? b.stats.skipped : undefined,
+    preflight: b.preflight.lines.length ? { areas: b.preflight.lines, diff: path.join(out, 'preflight.png') } : 'the exported layers redraw the artboard' }, null, 1));
+}
+
+async function cmdCheck({ pos }) {
+  const [id, png] = pos;
+  if (!id || !png) throw new Error('usage: check <id> <frame.png>');
+  const { checkFrame } = await import('./lib/check.mjs');
+  const res = await checkFrame({ data: dataDir(), id, png: path.resolve(png) });
+  console.log(JSON.stringify(res, null, 1));
+  if (!res.ok) process.exitCode = 2;
 }
 
 async function cmdServe() {
@@ -193,7 +206,7 @@ async function cmdFill({ pos }) {
   console.log(JSON.stringify({ filled: n, stillMissing: left }));
 }
 
-const COMMANDS = { export: cmdExport, serve: cmdServe, status: cmdStatus, apply: cmdApply, fill: cmdFill, runtime: cmdRuntime };
+const COMMANDS = { export: cmdExport, serve: cmdServe, status: cmdStatus, apply: cmdApply, fill: cmdFill, check: cmdCheck, runtime: cmdRuntime };
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   const [cmd, ...rest] = process.argv.slice(2);
   const fn = COMMANDS[cmd];

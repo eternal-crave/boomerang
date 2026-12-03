@@ -46,10 +46,16 @@ Each project keeps its data in `<project root>/.boomerang/` (or `BOOMERANG_DATA`
 2. **Export:** `node <tool>/boomerang.mjs export <mirror dir> <Board.dc.html> --canvas-url <url> --canvas-title <title> --version <version id>`.
    - Add `--layout auto` when the user wants Figma auto layout. It is opt-in for now; `<tool>/TODO.md` has the status.
    - The export prints the containers it left absolute and why.
+   - It also checks itself. `notTranslated` lists CSS it has no Figma match for. `preflight` redraws the exported
+     layers and names every area that will look different in Figma (`preflight.png` shows where). Tell the user about
+     each one before they import. A named area is a gap in the tool: fix it there, with a test, not in Figma by hand.
 3. **Serve:** start `node <tool>/boomerang.mjs serve` in the background, and keep it running while the user works in
    Figma.
 4. **Hand over:** tell the user to open Boomerang in Figma and press **Import** on the artboard. Pass on the plugin's
    warnings: substituted fonts, missing weights, and frames kept absolute.
+5. **Verify the frame.** Export the built frame as a 1x PNG (with the Figma MCP, `exportAsync` at scale 1, or ask the
+   user), then run `node <tool>/boomerang.mjs check <id> <frame.png>`. It names every area that came out different
+   from the canvas (exit code 2). Report each one; don't rely on looking at the frame.
 
 ## Bring the edits back
 
@@ -59,14 +65,16 @@ The designer edits the frame in Figma and presses **Send back**. Then the user a
 2. **Read the live artboard** from the canvas again. The canvas may have changed since the export.
 3. **Apply:** `node <tool>/boomerang.mjs apply <id> --live <that file>`.
 4. **Check before publishing.** Read `result/report.md` (Applied, Not applied, Notes), and look at `result/canvas.png`
-   next to `figma.png`, with `diff.png` for where they differ.
+   next to `figma.png`, with `diff.png` for where they differ. Not applied also names every area where Figma and the
+   result still differ and no change explains it ("moved or resized in Figma, but nothing in this return carries it",
+   "nothing in this return explains it"). The Layout note lists areas that differ only because the canvas reflowed.
 5. **New images:** upload `result/upload/*` as canvas assets, write `blobs.json` (`{"<file stem>": "/_blob/<id>"}`),
    then run `node <tool>/boomerang.mjs fill <id> blobs.json`. It must report `stillMissing: false`.
 6. **Publish** `result/project/<Board>.dc.html` to the canvas. If the publish is refused because the canvas changed,
    read the live file again and re-run step 3. Never resend an old copy.
 7. **Report** to the user, in plain words:
    - what was applied;
-   - what was not, and how to do it on the canvas instead;
+   - what was not, and how to do it on the canvas instead, including every area the check names;
    - the visual check number;
    - what any Reflow note means.
 
