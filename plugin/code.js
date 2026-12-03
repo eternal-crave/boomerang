@@ -351,7 +351,8 @@ function applyLayout(node, n, ctx) {
   }
 }
 
-async function build(bundle, imageBytes) {
+// quiet: Auto import builds in the background, so it leaves the user's selection and view alone
+async function build(bundle, imageBytes, quiet) {
   var ctx = { images: {}, imgmap: {}, warnings: [], count: 0, subs: {}, wsubs: {}, fonts: {}, layout: bundle.layout === 'auto', autoLayout: 0, fallbacks: [] };
   // fonts first: every (family, weight, italic) the artboard uses
   var want = bundle.fonts || [];
@@ -382,9 +383,15 @@ async function build(bundle, imageBytes) {
     } catch (e) { ctx.warnings.push('Image ' + key.slice(0, 8) + ' could not be loaded: ' + e.message); }
   });
   // place the artboard to the right of everything on the page
-  var page = figma.currentPage, right = 0;
-  page.children.forEach(function (c) { right = Math.max(right, c.x + c.width); });
-  var root = await buildNode(bundle.root, page, { x: 0, y: 0 }, ctx);
+  var page = figma.currentPage, right = 0, before = {};
+  page.children.forEach(function (c) { right = Math.max(right, c.x + c.width); before[c.id] = true; });
+  var root;
+  try { root = await buildNode(bundle.root, page, { x: 0, y: 0 }, ctx); }
+  catch (e) {
+    // a half-built artboard would look like a finished one (and push the next import along): take it away again
+    page.children.forEach(function (c) { if (!before[c.id]) { try { c.remove(); } catch (e2) {} } });
+    throw e;
+  }
   root.x = page.children.length > 1 ? Math.round(right + 200) : 0; root.y = 0;
   root.name = bundle.stem || root.name;
   root.setPluginData(PD, JSON.stringify({
@@ -394,8 +401,10 @@ async function build(bundle, imageBytes) {
   if (ctx.layout) {
     ctx.warnings.push('Auto layout: ' + ctx.autoLayout + ' frame(s)' + (ctx.fallbacks.length ? ', ' + ctx.fallbacks.length + ' kept absolute because Figma laid them out differently: ' + ctx.fallbacks.slice(0, 6).join('; ') + (ctx.fallbacks.length > 6 ? ' …' : '') : '') + '.');
   }
-  figma.currentPage.selection = [root];
-  figma.viewport.scrollAndZoomIntoView([root]);
+  if (!quiet) {
+    figma.currentPage.selection = [root];
+    figma.viewport.scrollAndZoomIntoView([root]);
+  }
   return { nodeId: root.id, layers: ctx.count, warnings: ctx.warnings, autoLayout: ctx.autoLayout, fallbacks: ctx.fallbacks };
 }
 
@@ -581,13 +590,19 @@ figma.ui.onmessage = async function (msg) {
   try {
     if (msg.type === 'hello') {
       figma.ui.postMessage({ type: 'selection', info: selectionInfo() });
+      // the Auto import switch first: the key starts the first refresh, which may then import
+      figma.ui.postMessage({ type: 'auto', on: !!(await figma.clientStorage.getAsync('autoImport')) });
       figma.ui.postMessage({ type: 'key', key: (await figma.clientStorage.getAsync('pairingKey')) || '' });
     } else if (msg.type === 'set-key') {
       await figma.clientStorage.setAsync('pairingKey', String(msg.key || ''));
       figma.ui.postMessage({ type: 'key', key: String(msg.key || '') });
+    } else if (msg.type === 'set-auto') {
+      await figma.clientStorage.setAsync('autoImport', !!msg.on);
+    } else if (msg.type === 'notify') {
+      figma.notify(String(msg.text || ''), { timeout: 5000 });
     }
     else if (msg.type === 'build') {
-      var res = await build(msg.bundle, msg.images);
+      var res = await build(msg.bundle, msg.images, !!msg.quiet);
       figma.ui.postMessage({ type: 'built', res: res, id: msg.bundle.id });
     } else if (msg.type === 'serialize') {
       var info = selectionInfo();
@@ -595,8 +610,17 @@ figma.ui.onmessage = async function (msg) {
       var frame = await figma.getNodeByIdAsync(info.id);
       var payload = await serialize(frame, msg.opts || {});
       figma.ui.postMessage({ type: 'serialized', payload: payload });
+    } else if (msg.type === 'reveal') {
+      // after Import all: select the new artboards on this page and bring them all into view
+      var nodes = [];
+      for (var i = 0; i < (msg.ids || []).length; i++) {
+        var nd = await figma.getNodeByIdAsync(msg.ids[i]);
+        if (nd && nd.parent && nd.parent.id === figma.currentPage.id) nodes.push(nd);
+      }
+      if (nodes.length) { figma.currentPage.selection = nodes; figma.viewport.scrollAndZoomIntoView(nodes); }
     }
   } catch (e) {
-    figma.ui.postMessage({ type: 'error', message: String(e && e.message || e) });
+    // op says which request failed, so the UI can tell a failed build from a failed Send back
+    figma.ui.postMessage({ type: 'error', op: msg && msg.type, message: String(e && e.message || e) });
   }
 };

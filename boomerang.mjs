@@ -57,8 +57,9 @@ const latest = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => 
 export function outboxList(data) {
   const dir = path.join(data, 'outbox');
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((id) => fs.existsSync(path.join(dir, id, 'bundle.json'))).map((id) => {
-    const b = readJson(path.join(dir, id, 'bundle.json'));
+  // a bundle.json that doesn't parse is still being written by an export: it is listed on a later call
+  const bundleOf = (id) => { try { return readJson(path.join(dir, id, 'bundle.json')); } catch (e) { return null; } };
+  return fs.readdirSync(dir).map((id) => [id, bundleOf(id)]).filter(([, b]) => b).map(([id, b]) => {
     const built = fs.existsSync(path.join(dir, id, 'built.json')) ? readJson(path.join(dir, id, 'built.json')) : null;
     return { id, stem: b.stem, board: b.board, canvasTitle: b.canvas && b.canvas.title, w: b.w, h: b.h, exportedAt: b.exportedAt, built: built && built.at,
       when: new Date(b.exportedAt).toLocaleString() };
@@ -115,8 +116,16 @@ async function cmdServe() {
     if (p[1] === 'state') { json(res, 200, { project: path.basename(path.dirname(data)), outbox: outboxList(data) }); return true; }
     if (p[1] === 'outbox' && p[2] && safe(p[2])) {
       const dir = path.join(data, 'outbox', p[2]);
-      if (p[3] === 'bundle') { res.writeHead(200, { 'content-type': 'application/json', ...cors }); fs.createReadStream(path.join(dir, 'bundle.json')).pipe(res); return true; }
-      if (p[3] === 'img' && p[4] && safe(p[4])) { res.writeHead(200, { 'content-type': 'application/octet-stream', ...cors }); fs.createReadStream(path.join(dir, 'img', p[4])).pipe(res); return true; }
+      // an entry can go while the plugin downloads it (exported again): answer 404, and never let a stream error stop the server
+      const send = (file, type) => {
+        if (!fs.existsSync(file)) { json(res, 404, { error: fs.existsSync(dir) ? `${path.basename(file)} is missing from ${p[2]}` : `${p[2]} is no longer in the outbox (exported again?)` }); return true; }
+        res.writeHead(200, { 'content-type': type, ...cors });
+        fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+        return true;
+      };
+      if (p[3] === 'bundle') return send(path.join(dir, 'bundle.json'), 'application/json');
+      if (p[3] === 'img' && p[4] && safe(p[4])) return send(path.join(dir, 'img', p[4]), 'application/octet-stream');
+      if (p[3] === 'built' && !fs.existsSync(dir)) { json(res, 404, { error: `${p[2]} is no longer in the outbox` }); return true; }
       if (p[3] === 'built' && req.method === 'POST') { const b = JSON.parse((await body(req)).toString() || '{}'); fs.writeFileSync(path.join(dir, 'built.json'), JSON.stringify({ ...b, at: new Date().toISOString() })); json(res, 200, { ok: true }); return true; }
     }
     if (p[1] === 'inbox' && p[2] && safe(p[2]) && req.method === 'POST') {

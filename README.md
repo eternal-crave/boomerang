@@ -55,9 +55,10 @@ The `boomerang` skill in `skill/` tells Claude how to run the round trip. There 
    The export checks itself: `notTranslated` lists CSS with no Figma match, and `preflight` redraws the exported
    layers and names every area that will look different in Figma (`preflight.png` shows where).
 3. **Serve**: `node boomerang.mjs serve`. Keep it running while you work in Figma.
-4. **In Figma**: run Boomerang → **Import**. Edit freely. Select the frame, or any layer in it → **Send back**.
-   To check an imported frame, export it from Figma as a 1x PNG and run `node boomerang.mjs check <id> <frame.png>`:
-   it names every area that came out different from the canvas.
+4. **In Figma**: run Boomerang → **Import**, or **Import all** when several artboards are waiting. With **Auto
+   import** on, the open plugin builds them with no click (see below). Edit freely. Select the frame, or any layer in
+   it → **Send back**. To check an imported frame, export it from Figma as a 1x PNG and run
+   `node boomerang.mjs check <id> <frame.png>`: it names every area that came out different from the canvas.
 5. **Apply**: read the artboard from the canvas again, since the canvas may have changed meanwhile. Then run
    `node boomerang.mjs apply <id> --live <that file>`. The result goes to `inbox/<id>/<stamp>/result/`:
    - `project/<Board>.dc.html`
@@ -72,6 +73,36 @@ The `boomerang` skill in `skill/` tells Claude how to run the round trip. There 
 
 `node boomerang.mjs status` lists what is waiting in the outbox and inbox. `apply` picks the newest return by its time
 stamp; `--stamp <folder>` picks another.
+
+**Many artboards at once.** Export each artboard, then press **Import all** in the plugin. It builds every entry the
+list does not mark *in Figma*, one after another and in the list's order (newest export first). Each frame goes to the
+right of the one before, as with **Import**.
+- It shows its progress (3 / 34) and carries on past an artboard that fails. A failed artboard leaves nothing
+  half-built on the page.
+- At the end it lists the failures and the usual warnings: substituted fonts, missing weights, frames kept absolute.
+  A warning that many artboards share is said once, with the artboards it came from. The new frames are then selected
+  and in view.
+- It stops early only when the server stops answering or the pairing key is refused. Press it again to build what is
+  left: entries already in Figma are skipped.
+
+**Import** on a single entry still builds that one, also a second time. An artboard exported again counts as not in
+Figma. `status` shows `builtInFigma` for each entry, and `outbox/<id>/built.json` keeps that artboard's warnings.
+
+**Auto import (opt-in).** Tick **Auto import** in the plugin. While the plugin stays open in Figma desktop, every new
+outbox entry is built within a few seconds with no click, so `export` alone lands the artboard in Figma.
+- It runs what **Import all** runs: the same order, placement and warnings. Built frames are marked *in Figma* the
+  same way.
+- It works in the background. It leaves your selection and view alone, and a Figma toast names what it built
+  ("Boomerang: built Shop"). The summary and warnings appear in the plugin.
+- When the switch is first turned on, everything not yet in Figma is built.
+- An artboard that fails is not tried again until it is exported again, or the plugin is opened again. Press
+  **Import** on it to try now.
+- Untick the switch to stop after the artboard being built.
+- The switch is remembered on this computer. Frames go into the file and page open at the time, so turn it off before
+  you open the plugin in a file that should not get them.
+
+The plugin has to be open: Figma runs development plugins only in the desktop app, and only while their window is
+open.
 
 **A designer in the loop.** The designer edits the Figma frame and presses **Send back**. You then ask Claude to
 pull the new design in: Claude runs steps 5 to 7. A frame imported before a later export still comes back: it is
@@ -142,6 +173,12 @@ The report names each of these whenever it happens.
 - Spacing around inline elements inside a text shows as letter spacing.
 - `clip-path`: only `polygon()` is drawn. A shape edit or move on it is not applied (change the element instead).
 - A background image in a layered background (several images on one element) can't be changed from Figma.
+
+**No headless import.** Frames are built only by the plugin, open in Figma desktop (by hand, or with Auto import).
+Figma's remote MCP (`use_figma`) can't build them instead, because it does not allow `setPluginData`. Send back
+depends on the plugin data every layer carries: the export it came from, template index, role, source file, item
+index, icon fingerprint, clip path and auto layout baselines. A frame built without that data comes back as a new,
+unmatched artboard.
 
 ## Security
 

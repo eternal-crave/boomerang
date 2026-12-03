@@ -51,8 +51,18 @@ Each project keeps its data in `<project root>/.boomerang/` (or `BOOMERANG_DATA`
      each one before they import. A named area is a gap in the tool: fix it there, with a test, not in Figma by hand.
 3. **Serve:** start `node <tool>/boomerang.mjs serve` in the background, and keep it running while the user works in
    Figma.
-4. **Hand over:** tell the user to open Boomerang in Figma and press **Import** on the artboard. Pass on the plugin's
-   warnings: substituted fonts, missing weights, and frames kept absolute.
+4. **Hand over:**
+   - **Auto import on.** If the user keeps the plugin open in Figma with **Auto import** ticked, the export alone lands
+     the frame in Figma within a few seconds: export, and the open plugin builds it. Run `status` once a little later:
+     `builtInFigma` set means it is there.
+   - **Otherwise** tell the user to open Boomerang in Figma and press **Import** on the artboard. When you exported
+     several, they press **Import all** once instead. It builds every artboard not yet in Figma, one after another,
+     and lists failures and warnings at the end. When the user expects many exports, mention Auto import (off by
+     default; README "Auto import").
+   - Pass on the plugin's warnings: substituted fonts, missing weights, and frames kept absolute.
+     `.boomerang/outbox/<id>/built.json` holds each artboard's warnings, so read them there instead of asking.
+   - Figma's remote MCP (`use_figma`) is not a way to build the frame without the plugin: it can't write the plugin
+     data that Send back needs (README "Limits").
 5. **Verify the frame.** Export the built frame as a 1x PNG (with the Figma MCP, `exportAsync` at scale 1, or ask the
    user), then run `node <tool>/boomerang.mjs check <id> <frame.png>`. It names every area that came out different
    from the canvas (exit code 2). Report each one; don't rely on looking at the frame.

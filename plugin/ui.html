@@ -13,6 +13,11 @@
   .sub { color: var(--sub); }
   section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--sub); margin: 0 0 8px; font-weight: 600; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .bar h2 { margin: 0; }
+  .acts { display: flex; align-items: center; gap: 10px; }
+  .sw { display: flex; align-items: center; gap: 5px; color: var(--sub); cursor: pointer; white-space: nowrap; }
+  .sw input { margin: 0; accent-color: var(--brand); cursor: pointer; }
   .item { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
   .item .meta { flex: 1; min-width: 0; }
   .item b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -20,6 +25,12 @@
   button.ghost { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--line); }
   button:disabled { opacity: .45; cursor: default; }
   #status { padding: 10px 14px; min-height: 40px; }
+  #allstatus { margin-bottom: 8px; }
+  #allstatus:empty { display: none; }
+  #allstatus ul { margin: 2px 0 6px; padding-left: 16px; }
+  #allstatus li { margin: 2px 0; }
+  .track { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; }
+  .track i { display: block; height: 100%; background: var(--brand); }
   .err { color: var(--danger); } .okc { color: var(--ok); }
   .empty { color: var(--sub); padding: 4px 0; }
   code { font-size: 11px; }
@@ -34,7 +45,10 @@
   <div id="pair"><input id="key" placeholder="Pairing key, e.g. ABCD-2345" autocomplete="off" spellcheck="false"><button id="savekey">Pair</button></div>
 </header>
 <section>
-  <h2>From the canvas</h2>
+  <div class="bar"><h2>From the canvas</h2><span class="acts">
+    <label class="sw" title="While this plugin is open, build each new artboard as soon as it reaches the outbox, with no click. Remembered on this computer."><input type="checkbox" id="auto"> Auto import</label>
+    <button id="importall" disabled>Import all</button></span></div>
+  <div id="allstatus"></div>
   <div id="outbox"><div class="empty">Nothing waiting.</div></div>
 </section>
 <section>
@@ -47,6 +61,14 @@
 const API = 'http://localhost:7621/api';
 const $ = (id) => document.getElementById(id);
 let selection = null, busy = false, KEY = null;
+let outbox = [];      // the entries the list shows, top to bottom
+let pending = null;   // the build Figma is working on: { resolve, reject }
+let batch = false;    // Import all (or Auto import) is running
+let auto = false;     // Auto import: build each new entry with no click while the plugin is open
+// An entry is one export: a new export of the same artboard is a new entry.
+const keyOf = (id, exportedAt) => id + '|' + exportedAt;
+const builtHere = new Map(); // entries this plugin built, with Figma's answer: their note is sent again if the server lost it
+const autoFailed = new Set(); // entries that failed under Auto import: not retried by it until they are exported again
 const say = (html, cls) => { $('status').innerHTML = cls ? `<span class="${cls}">${html}</span>` : html; };
 const post = (msg) => parent.postMessage({ pluginMessage: msg }, '*');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -65,43 +87,153 @@ function b64(u8) {
   return btoa(s);
 }
 
+// one job at a time: Import, Import all, Auto import and Send back each wait for the one before
+const waiting = () => outbox.filter((o) => !o.built);
+function showImportAll() {
+  const btn = $('importall'), n = waiting().length;
+  btn.textContent = batch ? 'Importing…' : n ? `Import all (${n})` : 'Import all';
+  btn.disabled = busy || !n;
+  btn.title = n ? `Build the ${n} artboard${n === 1 ? '' : 's'} not yet in Figma, one after another` : 'Every artboard here is already in Figma. Import builds one again.';
+}
+function setBusy(b) {
+  busy = b;
+  document.querySelectorAll('button.imp').forEach((x) => { x.disabled = b; });
+  $('send').disabled = b || !(selection && selection.ok);
+  showImportAll();
+}
+
 async function refresh() {
   try {
     if (KEY === null) return; // the key comes from client storage first
     const r = await api('/state');
-    if (r.status === 401 || r.status === 429) { const e = await r.json(); needKey(r.status === 401 ? (KEY ? 'Wrong pairing key.' : 'Not paired yet.') : e.error); $('outbox').innerHTML = ''; return; }
+    if (r.status === 401 || r.status === 429) { const e = await r.json(); needKey(r.status === 401 ? (KEY ? 'Wrong pairing key.' : 'Not paired yet.') : e.error); $('outbox').innerHTML = ''; outbox = []; showImportAll(); return; }
     $('pair').style.display = 'none';
     const st = await r.json();
     $('conn').textContent = 'Boomerang running · ' + (st.project || '');
-    const list = st.outbox || [];
-    $('outbox').innerHTML = list.length ? list.map((o) => `
-      <div class="item"><div class="meta"><b>${esc(o.stem)}</b><span class="sub">${esc(o.canvasTitle || '')} · ${o.w}×${o.h} · ${esc(o.when)}</span></div>
-      <button data-id="${esc(o.id)}" class="imp">Import</button></div>`).join('') : '<div class="empty">Nothing waiting. Ask Claude to send an artboard to Figma.</div>';
+    outbox = st.outbox || [];
+    for (const o of outbox) { // built here, but the note never reached the server (it stopped meanwhile): send it again
+      const res = !o.built && builtHere.get(keyOf(o.id, o.exportedAt));
+      if (res) { o.built = true; markBuilt(o.id, res); }
+    }
+    $('outbox').innerHTML = outbox.length ? outbox.map((o) => `
+      <div class="item"><div class="meta"><b>${esc(o.stem)}</b><span class="sub">${esc(o.canvasTitle || '')} · ${o.w}×${o.h} · ${esc(o.when)}${o.built ? ' · in Figma' : ''}</span></div>
+      <button data-id="${esc(o.id)}" class="imp"${busy ? ' disabled' : ''}>Import</button></div>`).join('') : '<div class="empty">Nothing waiting. Ask Claude to send an artboard to Figma.</div>';
     document.querySelectorAll('button.imp').forEach((b) => b.onclick = () => importOne(b.dataset.id));
+    showImportAll();
+    if (auto && !busy && waiting().some((o) => !autoFailed.has(keyOf(o.id, o.exportedAt)))) importAll(true);
   } catch (e) {
     $('conn').innerHTML = '<span class="err">Boomerang is not running.</span> Ask Claude to start it, or run <code>boomerang serve</code>.';
-    $('outbox').innerHTML = '';
+    $('outbox').innerHTML = ''; outbox = []; showImportAll();
   }
 }
 
+// A failed call. Fatal when no later call can work either: the server is gone, or the key is not accepted.
+function failure(message, fatal) { const e = new Error(message); e.fatal = !!fatal; return e; }
+async function call(p, opts) {
+  let r;
+  try { r = await api(p, opts); } catch (e) { throw failure('Boomerang is not running.', true); }
+  if (r.status === 401 || r.status === 429) throw failure(r.status === 401 ? 'The pairing key was not accepted.' : 'Too many wrong pairing keys: try again in a minute.', true);
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).error || m; } catch (e) {} throw failure(`${m} (${r.status})`); }
+  return r;
+}
+// an outbox entry's bundle and its images
+async function download(id) {
+  const base = '/outbox/' + encodeURIComponent(id);
+  const bundle = await (await call(base + '/bundle')).json();
+  const images = {};
+  for (const [key, info] of Object.entries(bundle.images || {})) {
+    images[key] = new Uint8Array(await (await call(base + '/img/' + encodeURIComponent(info.file))).arrayBuffer());
+  }
+  return { bundle, images };
+}
+// Figma builds one artboard and answers 'built' or 'error'. quiet: leave the user's selection and view alone.
+const buildInFigma = (bundle, images, quiet) => new Promise((resolve, reject) => { pending = { resolve, reject }; post({ type: 'build', bundle, images, quiet: !!quiet }); });
+// the server notes that the entry is in Figma now (status shows it, Import all skips it)
+const markBuilt = (id, res) => api(`/outbox/${encodeURIComponent(id)}/built`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ nodeId: res.nodeId, warnings: res.warnings || [] }) }).catch(() => {});
+// download, build, and note it: one entry, the same way for Import, Import all and Auto import
+async function importEntry(id, quiet, step) {
+  if (step) step('downloading…');
+  const { bundle, images } = await download(id);
+  if (step) step('building in Figma…', bundle);
+  const res = await buildInFigma(bundle, images, quiet);
+  builtHere.set(keyOf(id, bundle.exportedAt), res);
+  await markBuilt(id, res);
+  return { bundle, res };
+}
+
 async function importOne(id) {
-  if (busy) return; busy = true;
+  if (busy) return; setBusy(true);
   try {
     say('Downloading ' + esc(id) + '…');
-    const bundle = await (await api(`/outbox/${encodeURIComponent(id)}/bundle`)).json();
-    const images = {};
-    for (const [key, info] of Object.entries(bundle.images || {})) {
-      const r = await api(`/outbox/${encodeURIComponent(id)}/img/${encodeURIComponent(info.file)}`);
-      images[key] = new Uint8Array(await r.arrayBuffer());
-    }
-    say('Building ' + esc(bundle.stem) + ' in Figma…');
-    post({ type: 'build', bundle, images });
-  } catch (e) { busy = false; say('Import failed: ' + esc(e.message), 'err'); }
+    const { res } = await importEntry(id, false, (what, bundle) => { if (bundle) say('Building ' + esc(bundle.stem) + ' in Figma…'); });
+    const w = res.warnings || [];
+    say(`Built <b>${res.layers}</b> layers.` + (w.length ? '<br><span class="sub">' + w.map(esc).join('<br>') + '</span>' : ''), 'okc');
+  } catch (e) { say('Import failed: ' + esc(e.message), 'err'); }
+  setBusy(false);
+  refresh();
 }
+
+// Import all: every entry not yet in Figma, top to bottom, one after another. Each build places its frame to the
+// right of everything on the page, exactly as Import does. A failed entry is listed and the next one goes ahead.
+// Auto import runs the same thing from refresh(), quietly: no selection or zoom, a Figma toast at the end instead.
+async function importAll(isAuto) {
+  const queue = waiting().filter((o) => !isAuto || !autoFailed.has(keyOf(o.id, o.exportedAt)));
+  if (busy || !queue.length) return;
+  batch = true; setBusy(true);
+  if (!isAuto) say('');
+  const done = [], failed = [], warns = [];
+  let layers = 0, stopped = null;
+  for (let i = 0; i < queue.length; i++) {
+    const o = queue[i];
+    if (isAuto && !auto) { stopped = { left: queue.length - i, why: 'Auto import was switched off.' }; break; }
+    const step = (what) => { $('allstatus').innerHTML = `${isAuto ? 'Auto import' : 'Importing'} <b>${i + 1} / ${queue.length}</b>: ${esc(o.stem)}, ${what}` +
+      `<div class="track"><i style="width:${Math.round(i / queue.length * 100)}%"></i></div>`; };
+    try {
+      const { res } = await importEntry(o.id, isAuto, step);
+      done.push({ stem: o.stem, nodeId: res.nodeId }); layers += res.layers || 0;
+      for (const text of res.warnings || []) {
+        let g = warns.find((x) => x.text === text);
+        if (!g) warns.push(g = { text, stems: [] });
+        g.stems.push(o.stem);
+      }
+    } catch (e) {
+      failed.push({ stem: o.stem, error: e.message });
+      if (e.fatal) {
+        stopped = { left: queue.length - i - 1, why: isAuto ? 'Auto import carries on when Boomerang answers again.' : 'Fix that, then press Import all again.' };
+        break;
+      }
+      if (isAuto) autoFailed.add(keyOf(o.id, o.exportedAt)); // not this entry's export again, or it would fail every few seconds
+    }
+  }
+  batch = false; setBusy(false);
+  if (isAuto) {
+    const said = [];
+    if (done.length) said.push('built ' + (done.length === 1 ? done[0].stem : done.length + ' artboards'));
+    if (failed.length) said.push(failed.length + ' failed (see the plugin)');
+    if (said.length) post({ type: 'notify', text: 'Boomerang: ' + said.join(', ') });
+  } else if (done.length) post({ type: 'reveal', ids: done.map((d) => d.nodeId) });
+  $('allstatus').innerHTML = summary(isAuto, queue.length, done.length, layers, failed, stopped, warns);
+  refresh();
+}
+function summary(isAuto, total, built, layers, failed, stopped, warns) {
+  const list = (items) => '<ul>' + items.map((x) => '<li>' + x + '</li>').join('') + '</ul>';
+  // the same warning (a missing font) usually comes from many artboards: say it once, with where
+  const where = (stems) => stems.length > 1 && stems.length === built ? 'every artboard'
+    : stems.slice(0, 3).map(esc).join(', ') + (stems.length > 3 ? ` and ${stems.length - 3} more` : '');
+  let h = `<div class="${failed.length ? 'err' : 'okc'}">${isAuto ? 'Auto import built' : 'Built'} <b>${built} of ${total}</b> artboard${total === 1 ? '' : 's'} (${layers} layers).</div>`;
+  if (failed.length) h += '<div class="err">Failed:</div>' + list(failed.map((f) => `<b>${esc(f.stem)}</b>: ${esc(f.error)}`));
+  if (failed.length && isAuto) h += '<div class="sub">Auto import does not try a failed artboard again until it is exported again. Import builds it now.</div>';
+  if (stopped && stopped.left) h += `<div class="err">Stopped: ${stopped.left} more not tried. ${stopped.why}</div>`;
+  if (warns.length) h += '<div class="sub">Warnings:</div>' + list(warns.map((g) => `${esc(g.text)} <span class="sub">(${where(g.stems)})</span>`));
+  return h;
+}
+$('importall').onclick = () => importAll(false);
+$('auto').onchange = () => { auto = $('auto').checked; post({ type: 'set-auto', on: auto }); if (auto) refresh(); };
 
 $('send').onclick = () => {
   if (busy || !selection || !selection.ok) return;
-  busy = true; say('Reading ' + esc(selection.name) + '…');
+  setBusy(true); say('Reading ' + esc(selection.name) + '…');
   post({ type: 'serialize', opts: {} });
 };
 
@@ -109,6 +241,7 @@ window.onmessage = async (ev) => {
   const msg = ev.data.pluginMessage;
   if (!msg) return;
   if (msg.type === 'key') { KEY = msg.key || ''; $('key').value = KEY; refresh(); return; }
+  if (msg.type === 'auto') { auto = !!msg.on; $('auto').checked = auto; return; }
   if (msg.type === 'selection') {
     selection = msg.info;
     if (selection.ok) {
@@ -116,13 +249,10 @@ window.onmessage = async (ev) => {
       $('sel').innerHTML = `<b>${esc(selection.name)}</b> <span class="sub">${selection.w}×${selection.h}</span><br><span class="sub">${b
         ? 'Changes go back onto canvas artboard ' + esc(b.board) + '.'
         : 'Not from the canvas: it goes back as a new artboard.'}</span>`;
-      $('send').disabled = false;
-    } else { $('sel').innerHTML = '<span class="empty">Select one artboard frame (or any layer inside it).</span>'; $('send').disabled = true; }
+    } else { $('sel').innerHTML = '<span class="empty">Select one artboard frame (or any layer inside it).</span>'; }
+    $('send').disabled = busy || !selection.ok;
   } else if (msg.type === 'built') {
-    busy = false;
-    const w = msg.res.warnings || [];
-    say(`Built <b>${msg.res.layers}</b> layers.` + (w.length ? '<br><span class="sub">' + w.map(esc).join('<br>') + '</span>' : ''), 'okc');
-    api(`/outbox/${encodeURIComponent(msg.id)}/built`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nodeId: msg.res.nodeId, warnings: w }) }).catch(() => {});
+    if (pending) { const p = pending; pending = null; p.resolve(msg.res); }
   } else if (msg.type === 'serialized') {
     const p = msg.payload;
     try {
@@ -135,8 +265,12 @@ window.onmessage = async (ev) => {
       if (!r.ok) throw new Error(res.error || r.statusText);
       say(`Sent <b>${esc(p.frameName)}</b>. Now tell Claude: <i>bring ${esc(p.stem || p.frameName)} back to the canvas</i>.`, 'okc');
     } catch (e) { say('Send failed: ' + esc(e.message), 'err'); }
-    busy = false;
-  } else if (msg.type === 'error') { busy = false; say(esc(msg.message), 'err'); }
+    setBusy(false);
+  } else if (msg.type === 'error') {
+    if (msg.op === 'build' && pending) { const p = pending; pending = null; p.reject(new Error(msg.message)); return; }
+    if (msg.op === 'serialize') setBusy(false);
+    say(esc(msg.message), 'err');
+  }
 };
 
 post({ type: 'hello' });
