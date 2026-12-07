@@ -65,6 +65,13 @@ General rules learned from round trips. Each one says what goes wrong, why, and 
 - **Tinted icons drawn with a CSS mask** (a colour cut out by a picture) go to Figma as that picture in that colour,
   and a mirrored image (`scaleX(-1)`, `scaleY(-1)`) as the picture drawn flipped, since Figma has neither. Change
   either on the canvas: a new picture or colour on a masked icon is listed, not applied.
+- **9-slice pictures** (`border-image`, and `mask-box-image` / `mask-border` cutting a tinted frame or panel out of
+  the element's colour) go to Figma as one picture the export draws at the element's own size, corners kept and edges
+  stretched or tiled as the browser does. Chrome only knows the prefixed mask longhands (`-webkit-mask-box-image-*`),
+  so the walker reads those. Read without the 9-slice, a frame came out as a box of plain colour over the icon inside
+  it, and a border-image tag as nothing at all. Change either on the canvas.
+- **A text-shadow is a drop shadow on the text layer.** Figma draws it from the glyphs, as the browser does, and a
+  drop shadow changed on a text comes back as `text-shadow`.
 - **Importing a board again adds a new frame** next to the old one. Put it where the old one was and delete the old
   one, so the page keeps its order.
 - **Uploads the board already uses are mirrored by id.** A missing blob renders as a broken image in the export, and

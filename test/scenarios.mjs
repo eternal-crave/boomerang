@@ -16,6 +16,20 @@ import { checkFrame } from '../lib/check.mjs';
 
 const read = (res) => fs.readFileSync(path.join(res.result, 'project', res.board), 'utf8');
 const report = (res) => fs.readFileSync(path.join(res.result, 'report.md'), 'utf8');
+const pngSize = (file) => { const b = fs.readFileSync(file); return `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`; };
+
+// The sample board with a piece of markup swapped in, exported as an outbox entry of its own.
+async function exportVariant(data, id, find, replace) {
+  const root = path.join(OUT, id + '-canvas');
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.cpSync(FIXTURE, root, { recursive: true });
+  const file = path.join(root, 'project', 'Sample.dc.html');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(find, replace));
+  const out = path.join(data, 'outbox', id);
+  fs.rmSync(out, { recursive: true, force: true }); fs.rmSync(path.join(data, 'inbox', id), { recursive: true, force: true });
+  const bundle = await exportBoard({ root, file: 'Sample.dc.html', outDir: out, layout: 'absolute', canvas: { title: 'Boomerang sample', dir: root } });
+  return { root, out, bundle };
+}
 
 // Paints a solid block into a PNG: an edit Figma shows that the return doesn't carry.
 async function paint(file, r, col = '#e0218a') {
@@ -340,6 +354,73 @@ export default [
       const dir = await writeReturn({ data, bundle, ret });
       const res = await applyReturn({ data, id, dir, ret, mode: 'patch', settle: false });
       c.ok(!res.applied, 'an unchanged round trip changes nothing');
+      return c;
+    },
+  },
+
+  {
+    // 9-slice pictures: a frame cut out of the element's colour by a mask-box-image (a ring around an icon) and a
+    // border-image (a tag, a tiled border) go to Figma as one picture drawn at the element's own size, laid out the
+    // way the browser lays out the nine pieces, instead of a box of plain colour
+    name: 'nine-slice', layout: 'absolute',
+    async run({ data }) {
+      const c = new Check('nine-slice');
+      const id = 'sample-nine';
+      const { bundle, out } = await exportVariant(data, id, '<h3>Tips</h3>', '<h3>Tips</h3>'
+        + '<div data-node="Ring" style="width: 120px; height: 90px; background: #9b35e0; box-shadow: 0 4px 8px #000; -webkit-mask-box-image: url(img/frame.png) 47.62% / 20px stretch"></div>'
+        + '<div data-node="Tag" style="box-sizing: border-box; width: 150px; height: 40px; background: #f5e9d0; border-style: solid; border-color: transparent; border-width: 0 14px; border-image: url(img/frame.png) 0% 33.33% fill / 0 14px stretch"></div>'
+        + '<div data-node="Tiles" style="box-sizing: border-box; width: 170px; height: 60px; border: 10px solid transparent; border-image: url(img/frame.png) 14 round"></div>');
+      const t = index(bundle.root), ring = t.named('Ring'), p = ring.fill[0];
+      c.ok(ring.fill.length === 1 && p.type === 'IMAGE' && p.fit === 'STRETCH' && p.tint && p.tint.slice(0, 3).join() === '155,53,224', 'the ring is one image fill in its colour, not a plain box');
+      c.ok(p.nine && p.nine.fill && p.nine.width.join() === '20,20,20,20' && p.nine.size.join() === '120,90', 'it carries the 9-slice (the prefixed mask box fills its middle)');
+      c.ok(!ring.stroke && !ring.fx.length, 'the shadow the mask cuts away is left out');
+      const im = bundle.images[p.key];
+      c.ok(im && /frame\.png$/.test(im.orig), 'the drawn picture is traced to its 9-slice source');
+      c.ok(im && pngSize(path.join(out, 'img', im.file)) === '240x180', `drawn at twice the element's size (got ${im && pngSize(path.join(out, 'img', im.file))})`);
+      const tag = t.named('Tag');
+      c.ok(tag.fill.length === 2 && tag.fill[0].type === 'SOLID' && tag.fill[1].type === 'IMAGE' && !tag.fill[1].tint && tag.fill[1].nine.width.join() === '0,14,0,14',
+        'a border-image is drawn over the background, untinted');
+      const tiles = t.named('Tiles');
+      c.ok(tiles.fill.length === 1 && tiles.fill[0].nine.repeat.join() === 'round,round' && !tiles.fill[0].nine.fill && !tiles.stroke, 'a tiled border-image without fill, in place of the border');
+      c.ok(bundle.preflight.regions.length === 0, `the drawn pictures redraw the board (got ${JSON.stringify(bundle.preflight.lines)})`);
+      c.ok(!bundle.stats.skipped.some((s) => /mask|border-image/.test(s)), 'nothing was skipped');
+      const ret = echo(bundle);
+      let dir = await writeReturn({ data, bundle, ret });
+      let res = await applyReturn({ data, id, dir, ret, mode: 'patch', settle: false });
+      c.ok(!res.applied, 'an unchanged round trip changes nothing');
+      // a new colour on the ring in Figma can't be written as a background: it is listed, and the source keeps its mask
+      const ret2 = echo(bundle);
+      index(ret2.root).named('Ring').fill = [{ type: 'SOLID', col: [224, 33, 138, 1] }];
+      dir = await writeReturn({ data, bundle, ret: ret2, stamp: 'sim-recolour' });
+      res = await applyReturn({ data, id, dir, ret: ret2, mode: 'patch', settle: false });
+      c.ok(!res.applied && res.skipped.some((s) => /Ring.*9-slice picture/.test(s)), `a recoloured 9-slice is listed, not applied (got ${JSON.stringify(res.skipped)})`);
+      c.ok(/data-node="Ring" style="[^"]*-webkit-mask-box-image: url\(img\/frame\.png\)/.test(read(res)) && !/e0218a/i.test(read(res)), 'the patched source keeps its mask and colour');
+      return c;
+    },
+  },
+
+  {
+    // a text-shadow goes to Figma as drop shadows on the text layer, and a shadow changed there comes back as text-shadow
+    name: 'text-shadow', layout: 'absolute',
+    async run({ data }) {
+      const c = new Check('text-shadow');
+      const id = 'sample-shadow';
+      const { bundle } = await exportVariant(data, id, '<h3>Tips</h3>', '<h3>Tips</h3><p data-node="Coins" style="color: #ffd84a; font-weight: 800; text-shadow: 2px 2px 0 #000">Coins 1.2K</p>');
+      const coins = index(bundle.root).text(/^Coins 1\.2K$/);
+      const f = (coins.fx || [])[0];
+      c.ok(coins.fx && coins.fx.length === 1 && f.type === 'DROP_SHADOW' && f.x === 2 && f.y === 2 && f.blur === 0 && f.col.join() === '0,0,0,1', `a drop shadow on the text layer (got ${JSON.stringify(coins.fx)})`);
+      c.ok(!bundle.stats.skipped.some((s) => /text-shadow/.test(s)), 'the text-shadow is not listed as untranslated');
+      c.ok(bundle.preflight.regions.length === 0, `the shadowed text redraws (got ${JSON.stringify(bundle.preflight.lines)})`);
+      const ret = echo(bundle);
+      let dir = await writeReturn({ data, bundle, ret });
+      let res = await applyReturn({ data, id, dir, ret, mode: 'patch', settle: false });
+      c.ok(!res.applied, 'an unchanged round trip changes nothing');
+      const ret2 = echo(bundle);
+      Object.assign(index(ret2.root).text(/^Coins 1\.2K$/).fx[0], { x: 3, y: 3, col: [128, 0, 0, 1] });
+      dir = await writeReturn({ data, bundle, ret: ret2, stamp: 'sim-shadow' });
+      res = await applyReturn({ data, id, dir, ret: ret2, mode: 'patch', settle: false });
+      c.has(report(res).split('\n'), /text shadow of .* → 3px 3px 0px #800000/, 'the new shadow is reported');
+      c.ok(/data-node="Coins" style="[^"]*text-shadow: 3px 3px 0px #800000/.test(read(res)), 'the source gets the new text-shadow');
       return c;
     },
   },
