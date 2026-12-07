@@ -82,5 +82,8 @@ General rules learned from round trips. Each one says what goes wrong, why, and 
 - **One server per machine, on port 7621.** If another process holds the port, `serve` fails. The plugin may only
   reach that port, so free it rather than moving the server.
 - **The plugin knows where it was imported from.** Moving the tool folder means importing the manifest again.
+- **A re-import builds a new frame; the old one stays.** Put the new frame where the old one was (same parent,
+  position and layer order) and delete the old one, after checking that both names are the board's. The page keeps
+  one frame per board and its layout holds. Leave every frame that didn't come from the canvas alone.
 - **Stop the server when the designer is done.** It only needs to run while Figma is in use.
 - **Keep the project's `.boomerang/` out of git.** It holds renders, uploads and what came back from Figma.

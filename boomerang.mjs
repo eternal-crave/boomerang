@@ -66,9 +66,17 @@ export function outboxList(data) {
   }).sort((a, b) => (a.exportedAt < b.exportedAt ? 1 : -1));
 }
 
+// The board's file under <canvasDir>/project: the name as given, or with .dc.html added when only that file exists.
+export function boardFile(canvasDir, given) {
+  if (/\.dc\.html$/.test(given)) return given;
+  const has = (f) => fs.existsSync(path.join(canvasDir, 'project', f));
+  return !has(given) && has(given + '.dc.html') ? given + '.dc.html' : given;
+}
+
 async function cmdExport({ pos, opt }) {
-  const [canvasDir, board] = pos;
-  if (!canvasDir || !board) throw new Error('usage: export <canvasDir> <Board.dc.html>');
+  const [canvasDir, given] = pos;
+  if (!canvasDir || !given) throw new Error('usage: export <canvasDir> <Board.dc.html>');
+  const board = boardFile(canvasDir, given);
   const { exportBoard } = await import('./lib/export.mjs');
   const data = dataDir();
   const canvasId = (opt['canvas-url'] || '').split('/').pop() || path.basename(path.resolve(canvasDir));
