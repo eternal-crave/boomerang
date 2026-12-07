@@ -136,6 +136,7 @@ Patch mode is the default.
 |---|---|
 | Text typed, or part of it styled (font, size, weight, colour, line height, letter spacing, case, decoration) | The text and inline styles (spans for partial styles); line heights that scale with the size stay relative |
 | Fill, gradient, border, corner radius, shadow, blur, opacity, clipping | The element's own style |
+| Drop shadow on a text layer | The element's `text-shadow` |
 | Move, resize | An offset (`translate`) and `width`/`height`; then a settle pass re-renders and corrects against the parent |
 | Hide / delete | `display: none` / the element removed |
 | New layer | Inserted as an absolutely positioned element in its parent |
@@ -172,6 +173,10 @@ The report names each of these whenever it happens.
   about both, and neither counts as an edit.
 - Spacing around inline elements inside a text shows as letter spacing.
 - `clip-path`: only `polygon()` is drawn. A shape edit or move on it is not applied (change the element instead).
+- CSS masks and 9-slice pictures (`mask-image`, `mask-box-image`, `border-image`) reach Figma as one picture drawn
+  at the element's size: a tinted icon or frame in the element's colour, a border-image over the background. A new
+  picture or colour on one is not applied (change it on the canvas). A border-image `outset` is drawn inside the box only.
+- A text layer's inner shadow or blur is not applied: a text on the canvas only has drop shadows (`text-shadow`).
 - A background image in a layered background (several images on one element) can't be changed from Figma.
 
 **No headless import.** Frames are built only by the plugin, open in Figma desktop (by hand, or with Auto import).

@@ -193,6 +193,8 @@ async function buildNode(n, parent, origin, ctx) {
     }
     node.textAlignHorizontal = n.align || 'LEFT';
     if (n.trunc) { try { node.textTruncation = 'ENDING'; } catch (e) {} }
+    // a CSS text-shadow: drop shadows of the glyphs
+    if (n.fx && n.fx.length) { try { node.effects = toEffects(n.fx); } catch (e) { ctx.warnings.push('The shadow of text "' + n.name + '" could not be set: ' + e.message); } }
     placeText(node, n, origin);
   } else if (n.t === 'S') {
     try { node = figma.createNodeFromSvg(n.svg); }
@@ -508,7 +510,7 @@ async function readNode(node, origin, ctx) {
         lh: lh, lhr: s.lineHeight.unit === 'PERCENT' ? round(s.lineHeight.value / 100, 1000) : undefined, ls: ls, col: fill ? rgb255(fill.color, fill.opacity == null ? 1 : fill.opacity) : [0, 0, 0, 1], deco: s.textDecoration, tcase: s.textCase };
     });
     return Object.assign({ t: 'T', chars: node.characters, runs: runs, align: node.textAlignHorizontal, auto: node.textAutoResize,
-      trunc: node.textTruncation === 'ENDING' || undefined }, base);
+      trunc: node.textTruncation === 'ENDING' || undefined, fx: readEffects(node) }, base);
   }
   var role = node.getPluginData('role');
   if (role === 'clip' && node.type === 'VECTOR') {
