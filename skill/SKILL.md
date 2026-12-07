@@ -2,7 +2,7 @@
 name: boomerang
 description: Round-trips a Claude Design canvas artboard through Figma with the Boomerang tool (github.com/eternal-crave/boomerang). It builds the artboard in Figma as real layers (optionally with auto layout), and brings a designer's Figma edits back onto the same artboard as minimal source changes. Use it whenever the user wants to send a canvas artboard, board or screen to Figma, pull or sync a design back from Figma ("the designer changed it in Figma", "pull the new design", "they pressed Send back"), keep a canvas and a Figma frame in step, or set up or fix the Boomerang plugin, server, pairing key or canvas runtime. Not for editing a Figma file directly, and not for Figma files that never came from a canvas.
 metadata:
-  version: "2026-12-02"
+  version: "2026-12-07"
 ---
 
 # Boomerang
@@ -45,7 +45,10 @@ Each project keeps its data in `<project root>/.boomerang/` (or `BOOMERANG_DATA`
    upload the board uses. The exact Artifact calls are in `references/round-trip.md`.
 2. **Export:** `node <tool>/boomerang.mjs export <mirror dir> <Board.dc.html> --canvas-url <url> --canvas-title <title> --version <version id>`.
    - Add `--layout auto` when the user wants Figma auto layout. It is opt-in for now; `<tool>/TODO.md` has the status.
+   - The board can be given with or without `.dc.html`.
    - The export prints the containers it left absolute and why.
+   - `renderErrors` lists what the render couldn't load. `404 /_blob/<id>` means the mirror lacks that upload:
+     copy it into the mirror and export again, or the frame comes out with a blank image.
    - It also checks itself. `notTranslated` lists CSS it has no Figma match for. `preflight` redraws the exported
      layers and names every area that will look different in Figma (`preflight.png` shows where). Tell the user about
      each one before they import. A named area is a gap in the tool: fix it there, with a test, not in Figma by hand.
@@ -59,6 +62,12 @@ Each project keeps its data in `<project root>/.boomerang/` (or `BOOMERANG_DATA`
      several, they press **Import all** once instead. It builds every artboard not yet in Figma, one after another,
      and lists failures and warnings at the end. When the user expects many exports, mention Auto import (off by
      default; README "Auto import").
+   - **Every import is a step for the user.** Before asking for one, settle anything still waiting on their answer
+     that would change the boards, so one round carries it all. Then run `status` (or list the outbox entries without
+     a `built.json`) and tell them how many frames Import all will build, and which. An old export still waiting
+     there is built too.
+   - **A board already in Figma comes in as a new frame** next to the old one. Move the new frame to the old one's
+     place and delete the old one, after checking both names (`references/lessons.md`, "Running it").
    - Pass on the plugin's warnings: substituted fonts, missing weights, and frames kept absolute.
      `.boomerang/outbox/<id>/built.json` holds each artboard's warnings, so read them there instead of asking.
    - Figma's remote MCP (`use_figma`) is not a way to build the frame without the plugin: it can't write the plugin

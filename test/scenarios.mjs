@@ -7,6 +7,7 @@ import { echo, index, remove, newImage, writeReturn, Check, OUT, FIXTURE } from 
 import { applyReturn, sortAreas } from '../lib/apply.mjs';
 import { exportBoard } from '../lib/export.mjs';
 import { archiveExport } from '../lib/snapshot.mjs';
+import { boardFile } from '../boomerang.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 import { makeCtx, boardHtml } from '../lib/fig2html.mjs';
@@ -569,6 +570,17 @@ export default [
         c.ok((await post('/inbox/sample-evil', 'not json')).status !== 200, 'a broken body is refused');
         fs.rmSync(path.join(data, 'inbox', 'sample-evil'), { recursive: true, force: true });
       } finally { child2.kill(); }
+      return c;
+    },
+  },
+  {
+    // export takes the board's name with or without .dc.html
+    name: 'board-name', layout: 'absolute',
+    async run() {
+      const c = new Check('board-name');
+      c.ok(boardFile(FIXTURE, 'Sample') === 'Sample.dc.html', 'a bare board name finds its .dc.html file');
+      c.ok(boardFile(FIXTURE, 'Sample.dc.html') === 'Sample.dc.html', 'a full file name is kept');
+      c.ok(boardFile(FIXTURE, 'Missing') === 'Missing', 'a name with no file is passed on as given, for export to report');
       return c;
     },
   },
